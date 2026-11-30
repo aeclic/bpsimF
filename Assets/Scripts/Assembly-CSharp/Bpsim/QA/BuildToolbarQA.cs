@@ -4,8 +4,10 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using Bpsim.Parts;
+using Bpsim.Parts.Simulation;
 using Bpsim.UI;
 using Unity.Entities;
+using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -51,7 +53,7 @@ namespace Bpsim.QA
 		}
 
 		/// <summary>
-		/// 把当前 Game 视图（含 Screen Space Overlay 的 uGUI，也就是 HUD 播放键和镜头滑条）
+		/// 把当前 Game 视图（含 Screen Space Overlay 的 uGUI，也就是 HUD 播放键和时间倍率滑条）
 		/// 截一张 PNG。overlay canvas 不进相机的 RenderTexture，所以只能走
 		/// <see cref="M:UnityEngine.ScreenCapture.CaptureScreenshot(System.String)" />：
 		///
@@ -191,6 +193,7 @@ namespace Bpsim.QA
 			CheckIconButton(actionBar, "BuildMoveAllButton", "Icon_MoveAll");
 			CheckIconButton(actionBar, "BuildTransformPartButton", "Icon_FreeTransformPart");
 			CheckIconButton(actionBar, "BuildTransformMachineButton", "Icon_TransformMachine");
+			CheckIconButton(actionBar, "BuildPlaceOnGroundButton", "Icon_PlaceOnGround");
 			CheckIconButton(actionBar, "BuildGridButton", "Icon_Grid");
 			CheckIconButton(actionBar, "BuildUndoButton", "Icon_Undo");
 			Transform clear = actionBar.Find("BuildClearButton");
@@ -265,7 +268,7 @@ namespace Bpsim.QA
 				{
 					"LoadButton", "SaveButton", "ScreenshotButton", "SettingsButton",
 					"BuildMoveButton", "BuildMoveAllButton", "BuildTransformPartButton",
-					"BuildTransformMachineButton", "BuildGridButton", "BuildUndoButton", "BuildClearButton"
+					"BuildTransformMachineButton", "BuildPlaceOnGroundButton", "BuildGridButton", "BuildUndoButton", "BuildClearButton"
 				};
 				string missing = string.Empty;
 				foreach (string name in names)
@@ -305,7 +308,7 @@ namespace Bpsim.QA
 			}
 
 			// ------------------------------------------------------------ Besiege 式 HUD
-			// 播放键 + 镜头滑条住在自己的 Canvas 上（sortingOrder 5）：主画布在模拟中被关掉，
+			// 播放键 + 时间倍率滑条住在自己的 Canvas 上（sortingOrder 5）：主画布在模拟中被关掉，
 			// 它们必须还在屏幕上，这就是「运行时也能显示在左上角」的实现方式。
 			BuildHud hud = ui.BuildHud;
 			Check("build hud mounted", hud != null, (hud == null) ? "UserInterface.BuildHud 为空" : "");
@@ -324,10 +327,9 @@ namespace Bpsim.QA
 					float loadLeft = loadRect.anchoredPosition.x - loadRect.sizeDelta.x * 0.5f;
 					Check("hud clears file buttons", hudRight < loadLeft, "hudRight=" + hudRight + " loadLeft=" + loadLeft);
 				}
-				CheckZoomSlider(hud);
+				CheckSliderLayout(hud);
 				CheckHudHints(hud);
 				CheckRuntimeLayout(hud);
-				CheckTimeScale(hud);
 			}
 
 			PartScene scene = manager.HasActiveScene() ? manager.ActiveScene : null;
@@ -347,6 +349,11 @@ namespace Bpsim.QA
 			// 有场景了，播放键要从「不可用」的灰色变回绿色（UpdatePlayAvailability 每帧同步）。
 			Image hudPlate = (hud == null || hud.PlayButton == null) ? null : hud.PlayButton.GetComponent<Image>();
 			Check("play button green with scene", hudPlate != null && hudPlate.color.g > hudPlate.color.r + 0.2f, "color=" + ((hudPlate == null) ? "<null>" : hudPlate.color.ToString()));
+
+			if (hud != null && hud.PlayButton != null)
+			{
+				CheckTimeScale(hud);
+			}
 
 			// 工具切换：激活后左侧栏进入中性（不会和放置笔刷抢指针），再点一次恢复 View。
 			Check("grid defaults on", controller.GridEnabled && !controller.GridlessEnabled, "GridEnabled=" + controller.GridEnabled + " gridless=" + controller.GridlessEnabled);
@@ -491,7 +498,77 @@ namespace Bpsim.QA
 				sceneCleared = scene.Unmanaged.Parts.Length == 0;
 			}
 			Check("scene cleared", sceneCleared, "parts=" + scene.Unmanaged.Parts.Length);
+			yield return CheckPlaceOnGround(actionBar, scene, manager, controller);
 			Finish();
+		}
+
+		private static IEnumerator CheckPlaceOnGround(Transform actionBar, PartScene scene, PartManager manager, BuildToolController controller)
+		{
+			Button button = actionBar.Find("BuildPlaceOnGroundButton")?.GetComponent<Button>();
+			if (button == null)
+			{
+				yield break;
+			}
+
+			bool flatGround = scene.State.UseFlatGround;
+			scene.State.UseFlatGround = true;
+			Check("ground button disabled for empty scene", !button.interactable);
+			Entity first = PlaceFrame(scene, manager, 0, 0);
+			Entity second = PlaceFrame(scene, manager, 4, 3);
+			if (first == Entity.Null || second == Entity.Null)
+			{
+				scene.State.UseFlatGround = flatGround;
+				Check("ground test parts placed", false);
+				yield break;
+			}
+
+			var original = new PartFreeTransform
+			{
+				Offset = new float2(0.25f, 0.75f),
+				Scale = new float2(2f, 1f),
+				RotationDegrees = 90f
+			};
+			scene.Unmanaged.TrySetPartFree(first, in original);
+			yield return null;
+			Check("ground button enabled with parts", button.interactable);
+			button.onClick.Invoke();
+			PartFreeTransform landed = scene.Unmanaged.GetPartFreeTransform(first);
+			PartFreeTransform other = scene.Unmanaged.GetPartFreeTransform(second);
+			var em = scene.Unmanaged.EntityManager;
+			var collider = em.GetComponentData<Unity.Physics.PhysicsCollider>(first).Value;
+			using var scaled = PartPhysics.CreateScaled(collider, original.Scale);
+			var pose = new RigidTransform(quaternion.RotateZ(math.PI * 0.5f), new float3(landed.Offset, 0f));
+			float lowest = scaled.Value.CalculateAabb(pose).Min.y;
+			Check("ground button places the rotated collider on the sandbox floor", math.abs(lowest - SandboxMap.GroundTop) < 0.001f, "bottom=" + lowest);
+			Check("ground button translates the vehicle as one unit",
+				landed.Offset.x == original.Offset.x && other.Offset.x == 0f
+				&& math.abs(landed.Offset.y - original.Offset.y - other.Offset.y) < 0.001f
+				&& math.all(landed.Scale == original.Scale) && landed.RotationDegrees == original.RotationDegrees);
+			button.onClick.Invoke();
+			Check("ground button records only one undo step", controller.History.Count == 1);
+			controller.Undo();
+			Entity restored = scene.Unmanaged.FindPartAt(0, 0, out var part) ? part : Entity.Null;
+			Check("undo restores pre-ground placement", restored != Entity.Null
+				&& math.all(scene.Unmanaged.GetPartFreeTransform(restored).Offset == original.Offset));
+
+			scene.State.UseFlatGround = false;
+			using var slope = Unity.Physics.BoxCollider.Create(new Unity.Physics.BoxGeometry
+			{
+				Center = new float3(0f, -8f, 0f),
+				Size = new float3(20f, 1f, 4f),
+				Orientation = quaternion.RotateZ(0.2f)
+			});
+			var terrain = new[] { slope };
+			bool hasContact = PartGroundPlacement.TryGetOffset(scene, terrain, out float drop);
+			if (hasContact)
+			{
+				scene.Unmanaged.TryTranslateAllPartsFree(new float2(0f, drop));
+			}
+			bool atContact = PartGroundPlacement.TryGetOffset(scene, terrain, out float remaining);
+			Check("ground cast stops at a sloped surface", hasContact && drop < -4f && atContact
+				&& math.abs(remaining) <= PartGroundPlacement.ContactTolerance, "drop=" + drop + " remaining=" + remaining);
+			scene.Unmanaged.ClearParts();
+			scene.State.UseFlatGround = flatGround;
 		}
 
 		private static Entity PlaceFrame(PartScene scene, PartManager manager, int x, int y)
@@ -637,125 +714,87 @@ namespace Bpsim.QA
 			Check("play button sits at left top", Mathf.Abs(rect.anchoredPosition.x - 56f) < 0.5f && Mathf.Abs(rect.anchoredPosition.y + 45f) < 0.5f, "pos=" + rect.anchoredPosition);
 		}
 
-		/// <summary>
-		/// 抬头滑条（建造态 = 镜头缩放）：横条、细滑槽 + 白旋钮 + 两端图标，
-		/// 而且真的在改 <see cref="T:Bpsim.SceneCamera" /> 的尺寸。
-		/// 样式照 Besiege 的时间滑条：横着、没有填充条、没有底板。
-		/// </summary>
-		private static void CheckZoomSlider(BuildHud hud)
+		private static void CheckSliderLayout(BuildHud hud)
 		{
-			HudSlider slider = hud.Slider;
 			RectTransform rect = hud.SliderRect;
-			Check("zoom slider on hud", slider != null && rect != null && rect.parent == hud.Layer, (rect == null) ? "缺少滑条" : ("parent=" + ((rect.parent == null) ? "<null>" : rect.parent.name)));
-			if (slider == null || rect == null)
+			Check("time slider on hud", hud.Slider != null && rect != null && rect.parent == hud.Layer);
+			if (rect == null)
 			{
 				return;
 			}
-			// Besiege 的时间滑条是横的（TimeSliderView 按 X 算百分比）。
-			Check("zoom slider is horizontal", rect.sizeDelta.x > rect.sizeDelta.y * 3f, "size=" + rect.sizeDelta);
-			// 播放键右侧紧邻、同一条水平中线 —— Besiege 的 TimeScale 与 PlayButton 的 y 完全一致。
 			RectTransform play = hud.PlayRect;
-			float playRight = (play == null) ? 94f : play.anchoredPosition.x + play.sizeDelta.x * 0.5f;
+			float playRight = play == null ? 94f : play.anchoredPosition.x + play.sizeDelta.x * 0.5f;
 			float gap = rect.anchoredPosition.x - playRight;
-			Check("zoom slider sits right of play button", play != null && Mathf.Approximately(rect.anchorMin.x, 0f) && gap >= 0f && gap <= 24f, "sliderX=" + rect.anchoredPosition.x + " playRight=" + playRight + " gap=" + gap);
-			Check("zoom slider lines up with play button", play != null && Mathf.Abs(rect.anchoredPosition.y - play.anchoredPosition.y) < 1f, "sliderY=" + rect.anchoredPosition.y + " playY=" + ((play == null) ? 0f : play.anchoredPosition.y));
-			// 长度要短：Besiege 的滑槽在 1080p 下只有 166px。
-			Check("zoom slider is short", rect.sizeDelta.x <= 320f, "width=" + rect.sizeDelta.x);
-			Transform track = rect.Find("Track");
-			RectTransform trackRect = (track == null) ? null : track as RectTransform;
-			Image trackImage = (trackRect == null) ? null : trackRect.GetComponent<Image>();
-			Check("zoom slider parts", trackRect != null && trackRect.Find("Knob") != null && rect.Find("ModeIcon") != null && rect.Find("ZoomOut") != null && rect.Find("Value") != null, "track=" + (trackRect != null));
-			// 缩放模式没有百分比文字，那一格必须让掉：否则左端放大镜和滑槽之间会空出一大块，
-			// 和右端滑槽到缩小图标的空隙明显不对称（用户反馈过）。
-			RectTransform modeIconRect = rect.Find("ModeIcon") as RectTransform;
-			RectTransform tailRect = rect.Find("ZoomOut") as RectTransform;
-			if (trackRect != null && modeIconRect != null && tailRect != null)
-			{
-				float leftGap = trackRect.anchoredPosition.x - (modeIconRect.anchoredPosition.x + modeIconRect.sizeDelta.x);
-				float rightGap = tailRect.anchoredPosition.x - (trackRect.anchoredPosition.x + trackRect.sizeDelta.x);
-				Check("slider row gaps match", leftGap > 0.5f && Mathf.Abs(leftGap - rightGap) < 0.5f, "left=" + leftGap + " right=" + rightGap);
-				// 热区贴着内容收尾，空出来的那一段不再吃鼠标。
-				float contentRight = tailRect.anchoredPosition.x + tailRect.sizeDelta.x;
-				Check("slider row hugs content", Mathf.Abs(rect.sizeDelta.x - contentRight - 2f) < 0.5f, "width=" + rect.sizeDelta.x + " contentRight=" + contentRight);
-			}
-			// Besiege 的滑条就是一条细线：滑槽得比热区薄得多，也不该有填充块。
-			Check("zoom slider track is a thin line", trackImage != null && trackImage.sprite == null && trackRect.sizeDelta.y <= 8f && trackRect.sizeDelta.x > trackRect.sizeDelta.y * 3f && trackRect.Find("Fill") == null, "track=" + ((trackRect == null) ? "<null>" : trackRect.sizeDelta.ToString()));
-			Check("zoom slider starts as zoom", slider.Mode == HudSliderMode.Zoom, "mode=" + slider.Mode);
-			SceneCamera camera = SceneCamera.Instance;
-			if (camera == null)
-			{
-				Check("zoom slider drives camera", false, "缺少 SceneCamera");
-				return;
-			}
-			float original = camera.TargetSize;
-			slider.SetValue(0f);
-			float far = camera.TargetSize;
-			slider.SetValue(1f);
-			float near = camera.TargetSize;
-			Check("zoom slider drives camera", Mathf.Abs(far - camera.MaxSize) < 0.01f && Mathf.Abs(near - camera.MinSize) < 0.01f, "far=" + far + " near=" + near + " range=" + camera.MinSize + ".." + camera.MaxSize);
-			// 指数映射：中点落在几何平均上，前半段不会「几乎看不出变化」。
-			slider.SetValue(0.5f);
-			float middle = camera.TargetSize;
-			float expected = Mathf.Sqrt(camera.MinSize * camera.MaxSize);
-			Check("zoom slider is exponential", Mathf.Abs(middle - expected) < expected * 0.02f, "middle=" + middle + " expected=" + expected);
-			// 滚轮缩放之后旋钮要自己跟过去。
-			camera.ScaleTo(expected);
-			slider.SyncFromCamera();
-			Check("zoom slider follows camera", Mathf.Abs(slider.Value - 0.5f) < 0.02f, "value=" + slider.Value);
-			camera.ScaleTo(original);
+			Check("time slider sits right of play button", play != null && Mathf.Approximately(rect.anchorMin.x, 0f) && gap >= 0f && gap <= 24f, "gap=" + gap);
+			Check("time slider lines up with play button", play != null && Mathf.Abs(rect.anchoredPosition.y - play.anchoredPosition.y) < 1f);
+			Check("time slider is short and horizontal", rect.sizeDelta.x <= 320f && rect.sizeDelta.x > rect.sizeDelta.y * 3f, "size=" + rect.sizeDelta);
+
+			RectTransform track = rect.Find("Track") as RectTransform;
+			Image trackImage = track?.GetComponent<Image>();
+			Check("time slider has a thin track and knob", trackImage != null && trackImage.sprite == null
+				&& track.sizeDelta.y <= 8f && track.Find("Knob") != null && track.Find("Fill") == null);
+			Image clock = rect.Find("ModeIcon")?.GetComponent<Image>();
+			Text label = rect.Find("Value")?.GetComponent<Text>();
+			Check("time slider shows clock and percentage in build mode",
+				clock != null && clock.sprite != null && clock.sprite.name == "Icon_Clock" && label != null && label.enabled);
 		}
 
-		/// <summary>
-		/// 模拟态 = 时间倍速（Besiege 的 TimeScale 滑条）：0..200%，
-		/// 写的是 <c>Time.timeScale</c>（ECS 的 world 时间跟着它走，物理步长不变）。
-		/// 断言完必须把倍速还原，否则后面的检查全跑在慢放/暂停里。
-		/// </summary>
 		private static void CheckTimeScale(BuildHud hud)
 		{
 			HudSlider slider = hud.Slider;
-			RectTransform rect = hud.SliderRect;
-			if (slider == null || rect == null)
+			PartManager manager = PartManager.Instance;
+			if (slider == null)
 			{
 				Check("time slider", false, "缺少滑条");
 				return;
 			}
+			float originalValue = slider.Value;
 			float originalTimeScale = Time.timeScale;
-			hud.ApplyLayout(true);
-			Check("time slider switches mode", slider.Mode == HudSliderMode.TimeScale, "mode=" + slider.Mode);
-			// 顶上换成时钟，底端那个「缩小」图标收起来，百分比那行字亮出来。
-			Transform modeIcon = rect.Find("ModeIcon");
-			Image modeImage = (modeIcon == null) ? null : modeIcon.GetComponent<Image>();
-			Sprite modeSprite = (modeImage == null) ? null : modeImage.sprite;
-			Check("time slider shows clock", modeSprite != null && modeSprite.name == "Icon_Clock", "icon=" + ((modeSprite == null) ? "<null>" : modeSprite.name));
-			Transform tail = rect.Find("ZoomOut");
-			Check("time slider hides zoom out", tail == null || !tail.gameObject.activeSelf, "active=" + ((tail == null) ? "<null>" : tail.gameObject.activeSelf.ToString()));
-			slider.SetValue(0.5f);
-			Check("time slider rests at 100%", Mathf.Abs(Time.timeScale - 1f) < 0.001f && slider.LabelText == "100%", "timeScale=" + Time.timeScale + " label=" + (slider.LabelText ?? "<null>"));
-			slider.SetValue(1f);
-			Check("time slider reaches 200%", Mathf.Abs(Time.timeScale - 2f) < 0.001f && slider.LabelText == "200%", "timeScale=" + Time.timeScale + " label=" + (slider.LabelText ?? "<null>"));
-			slider.SetValue(0f);
-			Check("time slider can pause", Mathf.Abs(Time.timeScale) < 0.001f && slider.LabelText == "0%", "timeScale=" + Time.timeScale + " label=" + (slider.LabelText ?? "<null>"));
-			// 回建造界面必须把全局时间还回去，否则整个游戏卡在暂停。
-			hud.ApplyLayout(false);
-			Time.timeScale = originalTimeScale;
-			Check("time slider restores on build", Mathf.Approximately(Time.timeScale, originalTimeScale) && slider.Mode == HudSliderMode.Zoom, "timeScale=" + Time.timeScale + " mode=" + slider.Mode);
+			try
+			{
+				float cameraSize = SceneCamera.Instance.TargetSize;
+				slider.SetValue(0.25f);
+				Check("build slider previews 50%", slider.LabelText == "50%");
+				Check("build slider leaves time and zoom alone", Mathf.Approximately(Time.timeScale, originalTimeScale)
+					&& Mathf.Approximately(SceneCamera.Instance.TargetSize, cameraSize));
+				hud.PlayButton.onClick.Invoke();
+				Check("play starts at preset speed", manager.IsSimulating && Mathf.Approximately(Time.timeScale, 0.5f));
+				slider.SetValue(1f);
+				Check("running slider reaches 200%", Mathf.Approximately(Time.timeScale, 2f) && slider.LabelText == "200%");
+				slider.SetValue(0f);
+				Check("running slider can pause", Mathf.Approximately(Time.timeScale, 0f) && slider.LabelText == "0%");
+				hud.PlayButton.onClick.Invoke();
+				Check("stop restores build time and keeps preset", !manager.IsSimulating
+					&& Mathf.Approximately(Time.timeScale, 1f) && slider.LabelText == "0%");
+				hud.PlayButton.onClick.Invoke();
+				Check("play can start paused", manager.IsSimulating && Mathf.Approximately(Time.timeScale, 0f));
+			}
+			finally
+			{
+				if (manager.IsSimulating)
+				{
+					manager.EndSimulation();
+				}
+				slider.SetValue(originalValue);
+				Time.timeScale = originalTimeScale;
+			}
 		}
 
 		private static void CheckHudHints(BuildHud hud)
 		{
-			Check("hud hints registered", hud.HintOf("PlayButton") == "开始模拟" && hud.HintOf("HudSlider") == "镜头缩放", "play=" + (hud.HintOf("PlayButton") ?? "null") + " slider=" + (hud.HintOf("HudSlider") ?? "null"));
+			Check("hud hints registered", hud.HintOf("PlayButton") == "开始模拟" && hud.HintOf("HudSlider") == "时间倍速", "play=" + (hud.HintOf("PlayButton") ?? "null") + " slider=" + (hud.HintOf("HudSlider") ?? "null"));
 			RectTransform play = hud.PlayRect;
 			RectTransform slider = hud.SliderRect;
 			string playHit = (play == null) ? null : hud.HintAtScreenPoint(RectTransformUtility.WorldToScreenPoint(null, play.TransformPoint(play.rect.center)));
 			string sliderHit = (slider == null) ? null : hud.HintAtScreenPoint(RectTransformUtility.WorldToScreenPoint(null, slider.TransformPoint(slider.rect.center)));
-			Check("hud hover hit test", playHit == "开始模拟" && sliderHit == "镜头缩放", "play→" + (playHit ?? "null") + " slider→" + (sliderHit ?? "null"));
+			Check("hud hover hit test", playHit == "开始模拟" && sliderHit == "时间倍速", "play→" + (playHit ?? "null") + " slider→" + (sliderHit ?? "null"));
 			Vector2 outside = new Vector2(Screen.width * 0.5f, Screen.height * 0.25f);
 			Check("hud hover misses empty area", hud.HintAtScreenPoint(outside) == null, "hit=" + (hud.HintAtScreenPoint(outside) ?? "null"));
 		}
 
 		/// <summary>
 		/// 运行时布局：播放键原地变成红色停止键、滑条原地不动（Besiege 的抬头在模拟里不会挪窝），
-		/// 但滑条的用途从镜头缩放切成时间倍速。
+		/// 滑条的布局在两种状态下相同。
 		/// 直接调 <see cref="M:Bpsim.UI.BuildHud.ApplyLayout" />（同一帧内断言完再摆回去），
 		/// 免得为了验收真的把物理模拟跑起来。
 		/// </summary>
@@ -781,10 +820,10 @@ namespace Bpsim.QA
 			Check("runtime play button keeps size", Mathf.Abs(play.sizeDelta.x - 76f) < 0.5f, "size=" + play.sizeDelta);
 			Check("runtime play button becomes stop", stopIcon == "Icon_Stop", "icon=" + stopIcon);
 			Check("runtime play button turns red", plate != null && plate.color.r > plate.color.g + 0.2f, "color=" + ((plate == null) ? "<null>" : plate.color.ToString()));
-			// 和播放键一样：模拟里不挪窝，只换用途。
+			// 两种状态共用相同的滑条位置。
 			bool sliderStays = Mathf.Approximately(slider.anchoredPosition.x, buildSlider.x) && Mathf.Approximately(slider.anchoredPosition.y, buildSlider.y);
 			Check("runtime slider stays put", sliderStays, "slider=" + slider.anchoredPosition + " build=" + buildSlider);
-			// 倍速模式多出「200%」那一段，行会变宽；图标 / 文字 / 滑槽之间的空隙仍然一样。
+			// 图标、百分比和滑槽使用相同的间距。
 			RectTransform runtimeModeIcon = slider.Find("ModeIcon") as RectTransform;
 			RectTransform runtimeLabel = slider.Find("Value") as RectTransform;
 			RectTransform runtimeTrack = slider.Find("Track") as RectTransform;
@@ -793,13 +832,13 @@ namespace Bpsim.QA
 				float gapLabel = runtimeLabel.anchoredPosition.x - (runtimeModeIcon.anchoredPosition.x + runtimeModeIcon.sizeDelta.x);
 				float gapTrack = runtimeTrack.anchoredPosition.x - (runtimeLabel.anchoredPosition.x + runtimeLabel.sizeDelta.x);
 				Check("runtime slider row stays symmetric", gapLabel > 0.5f && Mathf.Abs(gapLabel - gapTrack) < 0.5f, "gapLabel=" + gapLabel + " gapTrack=" + gapTrack);
-				Check("runtime slider grows for percent", slider.sizeDelta.x > buildSliderWidth + 10f, "width=" + slider.sizeDelta.x + " build=" + buildSliderWidth);
+				Check("runtime slider keeps width", Mathf.Approximately(slider.sizeDelta.x, buildSliderWidth), "width=" + slider.sizeDelta.x + " build=" + buildSliderWidth);
 			}
 			Check("runtime hint says stop", hud.HintOf("PlayButton") == "停止模拟", "hint=" + (hud.HintOf("PlayButton") ?? "null"));
 			Check("runtime hint says time", hud.HintOf("HudSlider") == "时间倍速", "hint=" + (hud.HintOf("HudSlider") ?? "null"));
 			hud.ApplyLayout(false);
 			Check("build layout restored", Mathf.Approximately(play.anchoredPosition.x, buildPlay.x) && Mathf.Approximately(play.anchoredPosition.y, buildPlay.y) && Mathf.Approximately(slider.anchoredPosition.x, buildSlider.x) && Mathf.Approximately(slider.anchoredPosition.y, buildSlider.y), "play=" + play.anchoredPosition + " slider=" + slider.anchoredPosition);
-			Check("build hint says zoom", hud.HintOf("HudSlider") == "镜头缩放", "hint=" + (hud.HintOf("HudSlider") ?? "null"));
+			Check("build hint says time", hud.HintOf("HudSlider") == "时间倍速", "hint=" + (hud.HintOf("HudSlider") ?? "null"));
 		}
 
 		/// <summary>

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Bpsim.Parts;
 using Bpsim.Rendering;
+using Unity.Entities;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -28,6 +29,8 @@ namespace Bpsim.UI
 		private int[] m_rotationMap;
 
 		private bool[] m_flippedMap;
+
+		private readonly Dictionary<PartType, float> m_draggedRotations = new Dictionary<PartType, float>();
 
 		private GameObject[] m_itemMap;
 
@@ -59,6 +62,12 @@ namespace Bpsim.UI
 			}
 			PartVariants.Changed += RefreshLabels;
 			RefreshLabels();
+			ScrollRect scroll = m_content.GetComponentInParent<ScrollRect>();
+			if (scroll != null)
+			{
+				scroll.scrollSensitivity = 35f;
+				scroll.decelerationRate = 0.35f;
+			}
 		}
 
 		private void OnDestroy()
@@ -164,16 +173,70 @@ namespace Bpsim.UI
 			return new PartTypeInfo(partType, index);
 		}
 
+		internal void SelectForPlacement(PartType partType)
+		{
+			m_itemMap[(int)partType].GetComponent<Toggle>().isOn = true;
+			m_partType = partType;
+			UserInterface ui = UserInterface.Instance;
+			if (ui != null && QuickBuildDrag.CanStart(this))
+			{
+				ui.BuildTool.SetTool(BuildTool.None);
+				ui.PartOperator.SetMode(PartOperationMode.Place);
+			}
+		}
+
+		internal void SelectForPlacement(PartTypeInfo partInfo, int rotation, bool flipped)
+		{
+			int partTypeIndex = (int)partInfo.PartType;
+			m_rotationMap[partTypeIndex] = rotation;
+			m_flippedMap[partTypeIndex] = flipped;
+			if (m_indexMap[partTypeIndex] != partInfo.PartIndex)
+			{
+				m_indexMap[partTypeIndex] = partInfo.PartIndex;
+				RectTransform icon = (RectTransform)m_itemMap[partTypeIndex].transform.Find("PartIcon");
+				SetRenderedIcon(icon, partInfo, partInfo.PartType == PartType.SkinPart);
+			}
+			SelectForPlacement(partInfo.PartType);
+		}
+
+		internal bool TryGetDraggedRotation(PartType partType, out float degrees)
+		{
+			return m_draggedRotations.TryGetValue(partType, out degrees);
+		}
+
+		internal void SelectDraggedPart(PartScene scene, Entity part)
+		{
+			EntityManager manager = scene.Unmanaged.EntityManager;
+			PartTypeInfo info = manager.GetComponentData<PartTypeValue>(part).Value;
+			PartTransform pose = manager.GetComponentData<PartTransform>(part);
+			m_draggedRotations[info.PartType] = scene.Unmanaged.GetPartFreeTransform(part).RotationDegrees;
+			SelectForPlacement(info, pose.Rotation, pose.Flipped);
+			RevealItem(m_itemMap[(int)info.PartType]);
+		}
+
+		private void RevealItem(GameObject item)
+		{
+			ScrollRect scroll = m_content.GetComponentInParent<ScrollRect>();
+			if (scroll == null || !scroll.vertical || scroll.content == null)
+			{
+				return;
+			}
+			RectTransform viewport = scroll.viewport != null ? scroll.viewport : (RectTransform)scroll.transform;
+			Bounds row = RectTransformUtility.CalculateRelativeRectTransformBounds(viewport, item.transform);
+			Rect rect = viewport.rect;
+			float scrollableHeight = RectTransformUtility.CalculateRelativeRectTransformBounds(viewport, scroll.content).size.y - rect.height;
+			if (scrollableHeight > 0f && (row.min.y < rect.yMin || row.max.y > rect.yMax))
+			{
+				float shift = row.min.y < rect.yMin ? rect.yMin - row.min.y : rect.yMax - row.max.y;
+				scroll.StopMovement();
+				scroll.verticalNormalizedPosition = Mathf.Clamp01(scroll.verticalNormalizedPosition - shift / scrollableHeight);
+			}
+		}
+
 		private void UpdateItem(PartType partType, int partIndex, int rotation, bool flipped)
 		{
-			m_rotationMap[(int)partType] = rotation;
-			m_flippedMap[(int)partType] = flipped;
-			if (m_indexMap[(int)partType] != partIndex)
-			{
-				m_indexMap[(int)partType] = partIndex;
-				RectTransform rectTransform = (RectTransform)m_itemMap[(int)partType].transform.Find("PartIcon");
-				SetRenderedIcon(rectTransform, new PartTypeInfo(partType, partIndex), partType == PartType.SkinPart);
-			}
+			m_draggedRotations.Remove(partType);
+			SelectForPlacement(new PartTypeInfo(partType, partIndex), rotation, flipped);
 		}
 
 		private void CreateCustomPartSelector(PartType partType)

@@ -45,6 +45,10 @@ namespace Bpsim.UI
 
 			private FPSCounter m_counter;
 
+			private Text m_fpsText;
+
+			private float m_displayedFps = float.NaN;
+
 			public GameObject GameObject => m_gameObject;
 
 			/// <summary>顶部工具栏克隆按钮用的模板（加载场景按钮），保证新按钮与既有按钮完全同款。</summary>
@@ -70,6 +74,7 @@ namespace Bpsim.UI
 					PartManager.Instance.StartSimulation();
 				});
 				m_settingsButton.onClick.AddListener(OpenSettings);
+				m_fpsText = m_gameObject.transform.Find("Text").GetComponent<Text>();
 				m_counter = new FPSCounter(0.5f);
 				m_counter.Start();
 			}
@@ -77,7 +82,12 @@ namespace Bpsim.UI
 			public void Update()
 			{
 				m_counter.Tick();
-				m_gameObject.transform.Find("Text").GetComponent<Text>().text = m_counter.FPS.ToString();
+				float fps = m_counter.FPS;
+				if (fps != m_displayedFps)
+				{
+					m_displayedFps = fps;
+					m_fpsText.text = fps.ToString();
+				}
 			}
 
 			private void LoadScene()
@@ -254,7 +264,7 @@ namespace Bpsim.UI
 		/// <summary>顶部工具栏的逻辑端，建造工具 / 撤销 / 网格开关都挂在它上面。</summary>
 		public BuildToolController BuildTool => m_buildTool;
 
-		/// <summary>Besiege 式的常驻抬头：播放键 + 镜头滑条，模拟中仍然显示。</summary>
+		/// <summary>常驻抬头，包含播放键和建造、模拟共用的时间倍率滑条。</summary>
 		public BuildHud BuildHud => m_buildHud;
 
 		/// <summary>左侧边栏那颗「放大镜」镜头按钮（预览状态开关）。</summary>

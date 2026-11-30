@@ -19,6 +19,8 @@ namespace Bpsim.Parts
 
 		private bool m_simulating;
 
+		private float m_simulationSpeed = 1f;
+
 		private int m_sceneID;
 
 		private PartScene m_activeScene;
@@ -40,6 +42,22 @@ namespace Bpsim.Parts
 		public const int SimulationSceneID = -1;
 
 		public bool IsSimulating => m_simulating;
+
+		internal const float MaxSimulationSpeed = 2f;
+
+		internal float SimulationSpeed
+		{
+			get => m_simulationSpeed;
+			set
+			{
+				m_simulationSpeed = Mathf.Clamp(value, 0f, MaxSimulationSpeed);
+				if (m_simulating)
+				{
+					Time.timeScale = m_simulationSpeed;
+				}
+			}
+		}
+
 
 		/// <summary>
 		/// False until <c>Start()</c> has resolved the ECS world; scene loading has to wait
@@ -207,7 +225,12 @@ namespace Bpsim.Parts
 		/// 读取并放置一个场景。传入 <see cref="SchematicsFormat.Auto" /> 时先按内容判定格式，
 		/// 返回值是实际使用的格式（显式格式则原样返回），方便调用方把它记进会话。
 		/// </summary>
-		public SchematicsFormat LoadScene(Stream stream, string name, SchematicsFormat format)
+		/// <param name="flatGround">
+		/// true = 读进来的存档放在「超平坦」空白场景里（白底 + 无限灰地面 + 运动学物理地面），
+		/// 也就是玩家点「加载存档」时默认看到的样子。关卡自带的存档由调用方传 false，
+		/// 让它们继续用自己的地形。
+		/// </param>
+		public SchematicsFormat LoadScene(Stream stream, string name, SchematicsFormat format, bool flatGround = false)
 		{
 			MemoryStream bufferedStream = null;
 			Stream loadStream = stream;
@@ -229,6 +252,7 @@ namespace Bpsim.Parts
 				Schematics schematics = Schematics.CreateLoader(format).Read(loadStream);
 			int sceneID = m_sceneID;
 			PartScene partScene = CreateScene(sceneID, name, m_entityManager.World);
+			partScene.State.UseFlatGround = flatGround;
 			using NativeArray<Schematics.Unit> schematics2 = schematics.ToNative(Allocator.TempJob);
 			partScene.Unmanaged.EntityManager.CompleteAllTrackedJobs();
 			IJobExtensions.Run(PartSceneJobs.PlaceParts(partScene, overlay: false, schematics2, freshScene: true));
@@ -242,6 +266,10 @@ namespace Bpsim.Parts
 			}
 			m_sceneMap.Add(sceneID, partScene);
 			m_sceneID++;
+			if (flatGround)
+			{
+				SandboxMap.Create();
+			}
 			this.SceneLoaded?.Invoke(partScene);
 			return format;
 			}
@@ -306,6 +334,7 @@ namespace Bpsim.Parts
 				m_partSimulator = new PartSimulator();
 				m_partSimulator.Run(m_activeScene.UnmanagedRef);
 				Gameplay.PartGameplayManager.Ensure().Begin();
+				Time.timeScale = m_simulationSpeed;
 			}
 		}
 
@@ -314,12 +343,22 @@ namespace Bpsim.Parts
 			if (m_simulating)
 			{
 				m_simulating = false;
+				Time.timeScale = 1f;
 				if (Gameplay.PartGameplayManager.Instance != null)
 				{
 					Gameplay.PartGameplayManager.Instance.End();
 				}
 				m_partSimulator.Dispose();
 			}
+		}
+
+		protected override void OnDestroy()
+		{
+			if (Instance == this && m_simulating)
+			{
+				Time.timeScale = 1f;
+			}
+			base.OnDestroy();
 		}
 
 		private void Update()

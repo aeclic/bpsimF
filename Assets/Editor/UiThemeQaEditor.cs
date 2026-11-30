@@ -321,10 +321,27 @@ namespace Bpsim.QA
             manager.SelectScene(s_previousScene.SceneID);
             Check("external scene selection deselects previous tab", tab != null && !tab.isOn);
             Check("external scene selection refreshes tab color", tab != null && Near(tab.targetGraphic.color, UiTheme.Current.Entry));
-            manager.UnloadScene(s_tabTestScene.SceneID);
-            s_tabTestScene = null;
+            Button close = tab.transform.Find("CloseButton").GetComponent<Button>();
+            Transform modalParent = Object.FindObjectsOfType<Canvas>()
+                .First(canvas => canvas.name == "SubCanvas").transform;
+            close.onClick.Invoke();
+            Transform modal = modalParent.Find("CloseSceneConfirmation");
+            Check("closing a scene opens a confirmation", modal != null
+                && modal.Find("Panel/Message").GetComponent<Text>().text.Contains(s_tabTestScene.SceneName));
+            if (modal == null) yield break;
+            Check("scene remains loaded before confirmation", manager.FindScene(s_tabTestScene.SceneID) == s_tabTestScene);
+            modal.Find("Panel/Cancel").GetComponent<Button>().onClick.Invoke();
+            yield return null;
+            Check("cancel dismisses confirmation and keeps tab", modal == null && tab != null
+                && manager.FindScene(s_tabTestScene.SceneID) == s_tabTestScene);
+            close.onClick.Invoke();
+            modal = modalParent.Find("CloseSceneConfirmation");
+            Check("confirmation reopens after cancel", modal != null);
+            if (modal == null) yield break;
+            modal.Find("Panel/Confirm").GetComponent<Button>().onClick.Invoke();
             double until = EditorApplication.timeSinceStartup + .25;
             while (EditorApplication.timeSinceStartup < until) yield return null;
+            Check("confirm dismisses modal and unloads scene", modal == null && s_tabTestScene == null);
             Check("unloaded tab is removed", tab == null);
             Check("original scene restored", manager.ActiveScene == s_previousScene);
         }

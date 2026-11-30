@@ -18,7 +18,7 @@ BpsimF 是《Bad Piggies》（捣蛋猪）的粉丝向模拟器，目标是在 U
 
 和“一个部件一个 GameObject”的常规做法不同，这里的部件是 ECS 实体，渲染走自绘的 BatchRendererGroup + DOTS Instancing 管线，物理走 Unity.Physics + 打过补丁的 Havok 运行时 + Box3D的 unity 2022移植。因此一辆两万部件的载具仍然能以可交互的帧率跑起来（见[性能](#性能)）。
 
-当前版本 `0.0.12`，状态是**能玩的开发中版本**：建造、选关、模拟、模组、Windows / Android 出包链路都已打通，玩法细节仍在对照 BPLE / BPIR / BPSS 逐步补齐。
+当前版本 `0.1.0`，状态是**能玩的开发中版本**：建造、选关、模拟、模组、Windows / Android 出包链路都已打通，玩法细节仍在对照 BPLE / BPIR / BPSS 逐步补齐。可直接下载的 Windows / Android 出包见 [Releases](https://github.com/aeclic/bpsimF/releases)。
 
 ![建造画面：7992 个部件、145 FPS](README-assets/demo1.png)
 

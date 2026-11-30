@@ -53,6 +53,9 @@ namespace Bpsim.Parts
 		/// <summary>物理半径，取自根碰撞体里的球半径（BPSS 用 <c>GetComponent&lt;SphereCollider&gt;().radius</c>）。</summary>
 		public float Radius;
 
+		/// <summary>Center of the baked tread sphere in the rigid body's local space.</summary>
+		public float3 TreadCenter;
+
 		/// <summary>周长，视觉滚动用。</summary>
 		public float Circumference;
 
@@ -74,10 +77,20 @@ namespace Bpsim.Parts
 		/// <summary>视觉滚动速度（BPSS <c>m_spinSpeed</c>），未接地时由速度投影得到。</summary>
 		public float SpinSpeed;
 
+		/// <summary>Signed tread speed relative to the wheel body while driving a track.</summary>
+		public float TrackTreadSpeed;
+
+		// The previous touch point moves with its plate. The renderer uses the wheel
+		// angle it produces with the same interpolation timing as the plate poses.
+		internal Entity TrackRollingLink;
+		internal float3 TrackRollingPoint;
+		internal float2 TrackRollingOffset;
+		internal float TrackPreviousAngle;
+
 		/// <summary>累计滚动角，单位度（BPSS <c>m_angle</c>）。</summary>
 		public float Angle;
 
-		/// <summary>射线探测方向（BPSS <c>m_lastContactDirection</c>），首帧用轮子本地 -Y。</summary>
+		/// <summary>Last tread contact direction, used by the merged-body ray fallback.</summary>
 		public float3 LastContactDirection;
 
 		/// <summary>地面切向（BPSS <c>m_lastForceDirection</c> = cross(normal, forward)）。</summary>

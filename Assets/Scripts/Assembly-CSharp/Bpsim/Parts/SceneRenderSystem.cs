@@ -92,15 +92,12 @@ namespace Bpsim.Parts
 
 			public readonly int Offset;
 
-			public readonly int Count;
-
 			public readonly int Stride;
 
-			public GpuBufferInfo(NativeArray<byte> source, int offset, int count, int stride)
+			public GpuBufferInfo(NativeArray<byte> source, int offset, int stride)
 			{
 				Source = source;
 				Offset = offset;
-				Count = count;
 				Stride = stride;
 			}
 		}
@@ -416,12 +413,16 @@ namespace Bpsim.Parts
 
 		private GraphicsBuffer m_buffer;
 
+		private NativeArray<GpuBufferInfo> m_propertyStaging;
+
+		private NativeArray<float4> m_pageStaging;
+
 		private const int BufferBegin = 48;
 
 		// The buffer used to start at 1 MB, so a scene with a handful of parts
 		// re-uploaded a full megabyte of (mostly unused) instance data every frame.
 		// Start small and let the doubling in AllocateBuffer grow it: a part needs
-		// m_sizeOfInstance bytes (160 for the current six properties).
+		// m_sizeOfInstance bytes.
 		private const int InitialBufferSize = 65536;
 
 		private ComponentTypeHandle<PartRenderInfo> __Bpsim_Parts_PartRenderInfo_RW_ComponentTypeHandle;
@@ -618,6 +619,7 @@ namespace Bpsim.Parts
 				{
 					m_pageBatches.Dispose();
 				}
+				DisposeStaging();
 			}
 			m_bufferSize = num;
 			int num2 = math.max(1, (num - 48) / m_sizeOfInstance);
@@ -627,6 +629,7 @@ namespace Bpsim.Parts
 				m_instanceCapacity = num3 * m_instancesPerPage;
 				m_pageCount = num3;
 				m_buffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, num3 * m_pageStride / 16, 16);
+				m_pageStaging = new NativeArray<float4>(m_buffer.count, Allocator.Persistent);
 			}
 			else
 			{
@@ -635,6 +638,32 @@ namespace Bpsim.Parts
 				m_buffer = new GraphicsBuffer(GraphicsBuffer.Target.Raw, GraphicsBuffer.UsageFlags.LockBufferForWrite, num / 4, 4);
 			}
 			m_pageBatches = new NativeArray<BatchID>(m_pageCount, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+			m_propertyStaging = new NativeArray<GpuBufferInfo>(m_properties.Length, Allocator.Persistent);
+			int offset = BufferBegin;
+			for (int i = 0; i < m_properties.Length; i++)
+			{
+				int stride = m_properties[i].Size;
+				int bytes = m_instanceCapacity * stride;
+				var source = new NativeArray<byte>(bytes, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+				m_propertyStaging[i] = new GpuBufferInfo(source, offset, stride);
+				offset += bytes;
+			}
+		}
+
+		private void DisposeStaging()
+		{
+			if (m_propertyStaging.IsCreated)
+			{
+				foreach (GpuBufferInfo property in m_propertyStaging)
+				{
+					property.Source.Dispose();
+				}
+				m_propertyStaging.Dispose();
+			}
+			if (m_pageStaging.IsCreated)
+			{
+				m_pageStaging.Dispose();
+			}
 		}
 
 		private void RemoveBatches()
@@ -657,7 +686,7 @@ namespace Bpsim.Parts
 		// Constant buffer upload: every page is bound on its own, and the shader addresses instance
 		// data relative to the window it is bound with, so the per-property blocks have to be laid
 		// out page by page instead of once for the whole scene.
-		private unsafe void UploadPages(NativeArray<GpuBufferInfo> bufferInfo)
+		private unsafe void UploadPages()
 		{
 			int num = (m_instanceCount + m_instancesPerPage - 1) / m_instancesPerPage;
 			int num2 = num * m_pageStride;
@@ -666,44 +695,29 @@ namespace Bpsim.Parts
 				Debug.LogError(string.Format("[SceneRenderSystem] constant buffer too small: {0} < {1}", m_buffer.count * m_buffer.stride, num2));
 				return;
 			}
-			NativeArray<float4> nativeArray = new NativeArray<float4>(num2 / 16, Allocator.Temp, NativeArrayOptions.ClearMemory);
-			byte* ptr = (byte*)nativeArray.GetUnsafePtr();
+			byte* ptr = (byte*)m_pageStaging.GetUnsafePtr();
 			for (int i = 0; i < num; i++)
 			{
 				int num3 = i * m_instancesPerPage;
 				byte* ptr2 = ptr + i * m_pageStride;
 				int num4 = 0;
-				for (int j = 0; j < bufferInfo.Length; j++)
+				int liveInstances = math.min(m_instancesPerPage, m_instanceCount - num3);
+				for (int j = 0; j < m_propertyStaging.Length; j++)
 				{
-					GpuBufferInfo gpuBufferInfo = bufferInfo[j];
+					GpuBufferInfo gpuBufferInfo = m_propertyStaging[j];
 					int stride = gpuBufferInfo.Stride;
-					int num5 = math.min(m_instancesPerPage, gpuBufferInfo.Count - num3);
-					if (num5 > 0)
-					{
-						UnsafeUtility.MemCpy(ptr2 + num4, (byte*)gpuBufferInfo.Source.GetUnsafePtr() + (long)num3 * stride, (long)num5 * stride);
-					}
+					// Culling only emits live indices. The last page can retain inactive slots.
+					UnsafeUtility.MemCpy(ptr2 + num4, (byte*)gpuBufferInfo.Source.GetUnsafeReadOnlyPtr() + (long)num3 * stride, (long)liveInstances * stride);
 					num4 += m_instancesPerPage * stride;
 				}
 			}
-			m_buffer.SetData(nativeArray, 0, 0, nativeArray.Length);
-			nativeArray.Dispose();
+			m_buffer.SetData(m_pageStaging, 0, 0, num2 / 16);
 		}
 
 		private void PopulateBuffer()
 		{
 			m_performCullingDependency.Complete();
 			m_performCullingDependency = default(JobHandle);
-			int instanceCount = m_instanceCount;
-			int instanceCapacity = m_instanceCapacity;
-			int num = 48;
-			NativeArray<GpuBufferInfo> bufferInfo = new NativeArray<GpuBufferInfo>(m_properties.Length, Allocator.TempJob);
-			for (int i = 0; i < m_properties.Length; i++)
-			{
-				PropertyInfo propertyInfo = m_properties[i];
-				NativeArray<byte> source = new NativeArray<byte>(instanceCount * propertyInfo.Size, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-				bufferInfo[i] = new GpuBufferInfo(source, num, instanceCount, propertyInfo.Size);
-				num += instanceCapacity * propertyInfo.Size;
-			}
 			NativeArray<int> entityIndices = m_updateEntityQuery.CalculateBaseEntityIndexArray(Allocator.TempJob);
 			__Bpsim_Rendering_BlendFactor_RO_ComponentTypeHandle.Update(ref base.CheckedStateRef);
 			__Bpsim_Rendering_MeshUVRect_RO_ComponentTypeHandle.Update(ref base.CheckedStateRef);
@@ -722,13 +736,13 @@ namespace Bpsim.Parts
 				MeshRectHandle = __Bpsim_Rendering_MeshRect_RO_ComponentTypeHandle,
 				MeshUVRectHandle = __Bpsim_Rendering_MeshUVRect_RO_ComponentTypeHandle,
 				BlendFactorHandle = __Bpsim_Rendering_BlendFactor_RO_ComponentTypeHandle,
-				BufferInfo = bufferInfo
+				BufferInfo = m_propertyStaging
 			}, m_updateEntityQuery, base.Dependency).Complete();
 			entityIndices.Dispose();
 			if (m_constantBuffer)
 			{
 				// Constant buffers are uploaded page by page; see UploadPages.
-				UploadPages(bufferInfo);
+				UploadPages();
 			}
 			else
 			{
@@ -739,26 +753,15 @@ namespace Bpsim.Parts
 				// the device (device reset -> editor shutdown after a few minutes of Play).
 				// Every property region is contiguous in the buffer, so they can be
 				// filled from a single locked range.
-				int uploadBytes = m_sizeOfInstance * instanceCapacity;
-				NativeArray<byte> dst2 = m_buffer.LockBufferForWrite<byte>(48, uploadBytes);
-				for (int j = 0; j < bufferInfo.Length; j++)
+				GpuBufferInfo lastProperty = m_propertyStaging[m_propertyStaging.Length - 1];
+				int uploadBytes = lastProperty.Offset - BufferBegin + m_instanceCount * lastProperty.Stride;
+				NativeArray<byte> mapped = m_buffer.LockBufferForWrite<byte>(BufferBegin, uploadBytes);
+				foreach (GpuBufferInfo property in m_propertyStaging)
 				{
-					GpuBufferInfo gpuBufferInfo = bufferInfo[j];
-					int num2 = gpuBufferInfo.Count * gpuBufferInfo.Stride;
-					if (num2 <= 0)
-					{
-						continue;
-					}
-					NativeArray<byte> dst3 = dst2.GetSubArray(gpuBufferInfo.Offset - 48, num2);
-					NativeArray<byte>.Copy(gpuBufferInfo.Source, dst3);
+					NativeArray<byte>.Copy(property.Source, 0, mapped, property.Offset - BufferBegin, m_instanceCount * property.Stride);
 				}
 				m_buffer.UnlockBufferAfterWrite<byte>(uploadBytes);
 			}
-			for (int k = 0; k < bufferInfo.Length; k++)
-			{
-				bufferInfo[k].Source.Dispose();
-			}
-			bufferInfo.Dispose();
 		}
 
 		// How the batch metadata reaches the shader (worked out the hard way, see
@@ -846,6 +849,7 @@ namespace Bpsim.Parts
 			m_batchRendererGroup.Dispose();
 			m_buffer?.Dispose();
 			m_buffer = null;
+			DisposeStaging();
 			if (m_properties.IsCreated)
 			{
 				m_properties.Dispose();

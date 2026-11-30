@@ -63,6 +63,12 @@ namespace Bpsim.UI
 
 		private UserInterface.FPSCounter m_fpsCounter;
 
+		private float m_displayedFps = float.NaN;
+
+		private int m_displayedParts;
+
+		private int m_displayedJoints;
+
 		private PartButtonList m_partButtonList;
 
 		/// <summary>
@@ -92,14 +98,25 @@ namespace Bpsim.UI
 
 		private void Update()
 		{
-			m_panel.gameObject.SetActive(PartManager.Instance.IsSimulating);
+			PartManager manager = PartManager.Instance;
+			bool simulating = manager.IsSimulating;
+			m_panel.gameObject.SetActive(simulating);
 			m_fpsCounter.Tick();
-			if (m_expanding && PartManager.Instance.IsSimulating)
+			if (m_expanding && simulating)
 			{
-				Reference<PartSimulatorUnmanaged> unmanagedRef = PartManager.Instance.PartSimulator.UnmanagedRef;
-				m_text.text = $"Fps: {m_fpsCounter.FPS}\nParts: {unmanagedRef.Value.Parts.Length}\nJoints: {unmanagedRef.Value.Joints.Length}\n";
+				Reference<PartSimulatorUnmanaged> simulation = manager.PartSimulator.UnmanagedRef;
+				float fps = m_fpsCounter.FPS;
+				int parts = simulation.Value.Parts.Length;
+				int joints = simulation.Value.Joints.Length;
+				if (fps != m_displayedFps || parts != m_displayedParts || joints != m_displayedJoints)
+				{
+					m_displayedFps = fps;
+					m_displayedParts = parts;
+					m_displayedJoints = joints;
+					m_text.text = $"Fps: {fps}\nParts: {parts}\nJoints: {joints}\n";
+				}
 			}
-			if (PartManager.Instance.IsSimulating)
+			if (simulating)
 			{
 				if (m_partButtonList == null)
 				{
@@ -156,6 +173,12 @@ namespace Bpsim.UI
 		/// </remarks>
 		public void ProcessTouch()
 		{
+			bool pressed = IsPointerPressed();
+			if (m_pointerDown || !pressed)
+			{
+				m_pointerDown = pressed;
+				return;
+			}
 			ProcessTouch(GetPointer());
 		}
 

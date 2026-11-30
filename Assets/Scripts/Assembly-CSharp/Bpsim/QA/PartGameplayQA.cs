@@ -130,6 +130,9 @@ namespace Bpsim.QA
 				if (scenario == "tntfamily" || scenario == "tntfamilyunity") yield return TntFamilyRoutine(scenario == "tntfamilyunity");
 				if (scenario == "otherparts" || scenario == "otherpartsunity") yield return OtherPartsRoutine(scenario == "otherpartsunity");
 				if (scenario == "variants" || scenario == "variantsunity") yield return VariantRoutine(scenario == "variantsunity");
+				if (scenario == "wheeldrive") yield return WheelDriveRoutine();
+				if (scenario == "tracksave") yield return TrackSaveWheelDriveRoutine();
+				if (scenario == "trackloop") yield return TrackSaveLoopRoutine();
 				if (scenario == "hook" || scenario == "all")
 				{
 					yield return Scenario("hook", BuildHookScene, TriggerFirst(PartType.GrapplingHook, 0), VerifyHook);
@@ -882,6 +885,161 @@ namespace Bpsim.QA
 			// OffRoadWheel 的根球体是 center (0,-0.5,0) / radius 0.9（BPSS prefab 实测 0.9），
 			// 最低点在 root.y - 1.4 = -2.4。
 			CreateGround(-2.4f);
+		}
+
+		private IEnumerator WheelDriveRoutine()
+		{
+			var settings = UserSettings.Instance.SimulationSettings;
+			var previousBackend = settings.SimulationType;
+			bool previousMega = settings.MegaStructure;
+			bool previousJoints = settings.CreateJoints;
+			try
+			{
+				settings.MegaStructure = false;
+				settings.CreateJoints = true;
+				foreach (var backend in new[] { SimulationType.UnityPhysics, SimulationType.HavokPhysics, SimulationType.AnvilPhysics })
+				{
+					settings.SimulationType = backend;
+					Line("backend " + backend);
+					yield return Scenario("offroad-driven", scene => BuildDriveChassis(scene, 7),
+						TriggerDriveWheels, scene => VerifyDriveChassis(7), 1f);
+					yield return Scenario("motorwheel-recontact", scene => BuildDriveChassis(scene, 0),
+						() => StartCoroutine(InterruptGround()), scene => VerifyDriveChassis(0), 8f);
+					yield return Scenario("track-drive", BuildTrackDrive, TriggerTrackDrive, VerifyTrackDrive, 0.30f);
+					yield return Scenario("bracket-frame", BuildBracketFrames, () => { }, VerifyBracketFrames, 0.2f);
+				}
+			}
+			finally
+			{
+				settings.SimulationType = previousBackend;
+				settings.MegaStructure = previousMega;
+				settings.CreateJoints = previousJoints;
+			}
+		}
+
+		private static void BuildDriveChassis(PartScene scene, int wheelIndex)
+		{
+			for (int x = -2; x <= 2; x++)
+				Place(scene, PartType.MetalFrame, 0, x, 0, 0);
+			Place(scene, PartType.Engine, 0, 0, 0, 0, true);
+			Place(scene, PartType.MotorWheel, wheelIndex, -2, -1, 0);
+			Place(scene, PartType.MotorWheel, wheelIndex, 2, -1, 0);
+			CreateGround(wheelIndex == 7 ? -2.4f : -1.525f, 400f);
+		}
+
+		private static void TriggerDriveWheels()
+		{
+			foreach (int x in new[] { -2, 2 })
+			{
+				Entity wheel = FindPartAt(PartType.MotorWheel, 0, x, -1);
+				if (wheel == Entity.Null) wheel = FindPartAt(PartType.MotorWheel, 7, x, -1);
+				if (wheel != Entity.Null) PartSimulation.ProcessTouch(wheel);
+			}
+		}
+
+		private IEnumerator InterruptGround()
+		{
+			TriggerDriveWheels();
+			yield return new WaitForSeconds(5f);
+			var em = PartGameplayUtil.Em;
+			var ground = em.GetComponentData<LocalTransform>(s_ground);
+			Line("   before drop: " + VerifyDriveChassis(0));
+			em.SetComponentData(s_ground, LocalTransform.FromPosition(ground.Position - new float3(0, 0.5f, 0)));
+			yield return new WaitForSeconds(0.12f);
+			var left = ReadWheel(PartType.MotorWheel, 0);
+			Line("   lifted: " + (!left.HasContact ? "PASS" : "FAIL") + " contact=" + left.HasContact);
+			em.SetComponentData(s_ground, ground);
+			// Reproduce a main-thread hitch and the catch-up steps with the throttle held.
+			float start = Time.realtimeSinceStartup;
+			System.Threading.Thread.Sleep(180);
+			yield return null;
+			float gap = Time.realtimeSinceStartup - start;
+			Line("   hitch: " + (gap >= 0.18f ? "PASS" : "FAIL") + $" gap={gap:F3}s");
+		}
+
+		private static string VerifyDriveChassis(int index)
+		{
+			Entity left = FindPartAt(PartType.MotorWheel, index, -2, -1);
+			Entity right = FindPartAt(PartType.MotorWheel, index, 2, -1);
+			var em = PartGameplayUtil.Em;
+			var first = em.GetComponentData<Wheel>(left);
+			var second = em.GetComponentData<Wheel>(right);
+			float speed = ReadVelocityX(left);
+			float x = PartGameplayUtil.Position(left).x;
+			bool pass = (first.HasContact || second.HasContact) && first.ContactTicks > 10 && second.ContactTicks > 10
+				&& first.MaximumForce > 0f && second.MaximumForce > 0f && x > 1f && speed > 1f;
+			return (pass ? "PASS" : "FAIL") + $" sustained drive x={x:F2} speed={speed:F2} contacts={first.ContactTicks}/{second.ContactTicks} active={first.HasContact}/{second.HasContact}";
+		}
+
+		private static void BuildTrackDrive(PartScene scene)
+		{
+			var free = PartFreeTransform.Identity;
+			free.Offset = new float2(0f, 0.24f);
+			Place(scene, PartType.MetalFrame, 0, 0, 0, 0, free: free);
+			Place(scene, PartType.MotorWheel, 7, 0, -1, 0, free: free);
+			Place(scene, PartType.Engine, 0, 0, 0, 0, true, free);
+			for (int x = -2; x <= 2; x++) Place(scene, PartType.Rope, 5, x, -2, 2);
+		}
+
+		private static void TriggerTrackDrive()
+		{
+			// Suspend the connected links without constraining their horizontal motion.
+			// The falling chassis loads the tread and the track can react freely.
+			var em = PartGameplayUtil.Em;
+			for (int x = -2; x <= 2; x++)
+			{
+				var track = em.GetComponentData<HingePlate>(FindPartAt(PartType.Rope, 5, x, -2));
+				foreach (Entity half in new[] { track.Left, track.Right })
+				{
+					em.AddComponentData(half, new PhysicsGravityFactor { Value = 0f });
+					em.SetComponentData(half, PhysicsVelocity.Zero);
+				}
+			}
+			PartSimulation.ProcessTouch(FindPart(PartType.MotorWheel, 7));
+		}
+
+		private static string VerifyTrackDrive(PartScene scene)
+		{
+			var em = PartGameplayUtil.Em;
+			var track = FindPartAt(PartType.Rope, 5, 0, -2);
+			var halves = em.GetComponentData<HingePlate>(track);
+			float speed = (ReadVelocityX(halves.Left) + ReadVelocityX(halves.Right)) * 0.5f;
+			float displacement = (em.GetComponentData<LocalTransform>(halves.Left).Position.x
+				+ em.GetComponentData<LocalTransform>(halves.Right).Position.x) * 0.5f;
+			Wheel wheel = ReadWheel(PartType.MotorWheel, 7);
+			float wheelSpeed = ReadVelocityX(FindPart(PartType.MotorWheel, 7));
+			bool pass = wheel.ContactTicks > 3 && speed < -0.2f && displacement < -0.025f && wheelSpeed > 0.2f;
+			return (pass ? "PASS" : "FAIL") + $" track receives reaction speed={speed:F2} displacement={displacement:F2} wheelSpeed={wheelSpeed:F2} wheelContacts={wheel.ContactTicks}";
+		}
+
+		private static void BuildBracketFrames(PartScene scene)
+		{
+			Place(scene, PartType.MetalFrame, 0, -1, 0, 0);
+			for (int x = 0; x <= 2; x++) Place(scene, PartType.MetalFrame, 131, x, 0, 0);
+			Place(scene, PartType.MetalFrame, 0, 3, 0, 0);
+			Place(scene, PartType.Engine, 0, 2, 0, 0, true);
+			Place(scene, PartType.Engine, 0, 3, 0, 0, true);
+		}
+
+		private static string VerifyBracketFrames(PartScene scene)
+		{
+			Entity first = FindPartAt(PartType.MetalFrame, 131, 0, 0);
+			Entity last = FindPartAt(PartType.MetalFrame, 131, 2, 0);
+			Entity empty = FindPartAt(PartType.MetalFrame, 0, -1, 0);
+			Entity filled = FindPartAt(PartType.MetalFrame, 0, 3, 0);
+			var em = PartGameplayUtil.Em;
+			int component = em.GetComponentData<PartConnectedComponent>(first).Index;
+			bool detached = component != em.GetComponentData<PartConnectedComponent>(empty).Index;
+			bool connected = component == em.GetComponentData<PartConnectedComponent>(filled).Index;
+			bool reinforced = false;
+			var joints = PartManager.Instance.PartSimulator.Unmanaged.Joints;
+			foreach (Entity joint in joints)
+			{
+				var pair = em.GetComponentData<PhysicsConstrainedBodyPair>(joint);
+				reinforced |= (pair.EntityA == first && pair.EntityB == last) || (pair.EntityB == first && pair.EntityA == last);
+			}
+			return (detached && connected && reinforced ? "PASS" : "FAIL")
+				+ $" bracket detached={detached} attached={connected} reinforced={reinforced}";
 		}
 
 		private static void BuildCartWheelScene(PartScene scene)
@@ -1793,7 +1951,8 @@ namespace Bpsim.QA
 			}
 		}
 
-		private static bool Place(PartScene scene, PartType type, int index, int x, int y, int rotation, bool overlay = false)
+		private static bool Place(PartScene scene, PartType type, int index, int x, int y, int rotation,
+			bool overlay = false, PartFreeTransform? free = null)
 		{
 			PartManager manager = PartManager.Instance;
 			PartTypeInfo info = new PartTypeInfo(type, index);
@@ -1803,7 +1962,9 @@ namespace Bpsim.QA
 				Debug.LogWarning("[PartGameplayQA] no prefab " + type + "#" + index);
 				return false;
 			}
-			bool placed = scene.Unmanaged.PlacePartAt(new PartCreationRequest(prefab, scene.SceneID, info, x, y, rotation, false), overlay);
+			var request = new PartCreationRequest(prefab, scene.SceneID, info, x, y, rotation, false);
+			if (free.HasValue) request = request.WithFreeTransform(free.Value);
+			bool placed = scene.Unmanaged.PlacePartAt(request, overlay);
 			if (!placed)
 			{
 				Debug.LogWarning("[PartGameplayQA] rejected " + type + "#" + index + " at " + x + "," + y);
@@ -1821,7 +1982,7 @@ namespace Bpsim.QA
 		/// <c>PhysicsCollider</c> + <c>PhysicsWorldIndex</c> + <c>LocalTransform</c>/<c>LocalToWorld</c>，
 		/// 且**没有** <c>PhysicsVelocity</c>。
 		/// </remarks>
-		private static Entity CreateGround(float topY)
+		private static Entity CreateGround(float topY, float width = 160f)
 		{
 			DestroyGround();
 			EntityManager entityManager = PartGameplayUtil.Em;
@@ -1838,7 +1999,7 @@ namespace Bpsim.QA
 			});
 			entityManager.AddComponentData(entity, new PhysicsCollider
 			{
-				Value = PartPhysics.CreateBox(float3.zero, new float3(160f, 1f, 8f))
+				Value = PartPhysics.CreateBox(float3.zero, new float3(width, 1f, 8f))
 			});
 			entityManager.AddSharedComponent(entity, new PhysicsWorldIndex(0));
 			s_ground = entity;

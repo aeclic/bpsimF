@@ -348,6 +348,21 @@ namespace Bpsim.Parts
 			return TryFindPartAtWorld(world, m_activeLayer, out part);
 		}
 
+		internal bool TryPickPartForDrag(float2 world, out Entity part)
+		{
+			if (!TryFindPartAtWorld(world, out part))
+			{
+				return false;
+			}
+			PartTransform transform = EntityManager.GetComponentData<PartTransform>(part);
+			if (FindPartGridAt(transform.X, transform.Y, out PartGridInfo grid) && part == grid.PartContainer && grid.HasPart
+				&& math.distancesq(GetPartFreeTransform(part).Offset, GetPartFreeTransform(grid.Part).Offset) < 0.000001f)
+			{
+				part = grid.Part;
+			}
+			return true;
+		}
+
 		/// <summary>按指定层做视觉拾取。</summary>
 		public bool TryFindPartAtWorld(float2 world, int layer, out Entity part)
 		{
@@ -647,6 +662,31 @@ namespace Bpsim.Parts
 			return true;
 		}
 
+		internal bool TryRemoveBuildPartAt(int x, int y, Action beforeRemove)
+		{
+			int layer = m_activeLayer;
+			if (!CanEdit || !m_partMap.TryGet(x, y, layer, out PartGridInfo grid) || (!grid.HasPart && !grid.HasPartContainer))
+			{
+				return false;
+			}
+			beforeRemove?.Invoke();
+			if (grid.HasPart)
+			{
+				SetLargePartGridAt(x, y, -1, grid.Part, layer);
+				RemovePart(grid.Part);
+				grid.Part = Entity.Null;
+			}
+			else
+			{
+				RemovePart(grid.PartContainer);
+				grid.PartContainer = Entity.Null;
+			}
+			UpdateContainer(grid);
+			SetPartGridAt(x, y, grid, layer);
+			UpdateNeighbours(x, y, layer);
+			return true;
+		}
+
 		public bool RemovePartAt(int x, int y, PartType partType = PartType.All, int partIndex = -1)
 		{
 			if (!CanEdit)
@@ -705,7 +745,20 @@ namespace Bpsim.Parts
 			m_deletedParts.Add(part);
 		}
 
-		private bool CanPlacePartAt(int x, int y, PartTypeInfo typeInfo, int occupied, int layer)
+		internal bool CanPlaceBuildPartAt(int x, int y, PartTypeInfo typeInfo, bool overlay)
+		{
+			m_partMap.TryGet(x, y, m_activeLayer, out PartGridInfo grid);
+			if (!CanEdit || !CanPlacePartAt(x, y, typeInfo, grid.Occupied, m_activeLayer)) return false;
+			if (overlay) return true;
+			if (BasePart.IsContainer(typeInfo))
+			{
+				return !grid.HasPartContainer && (!grid.HasPart || BasePart.CanBeContained(EntityManager.GetComponentData<PartTypeValue>(grid.Part).BaseValue));
+			}
+			return !grid.HasPart && (!grid.HasPartContainer || BasePart.CanBeContained(typeInfo));
+		}
+
+		private bool CanPlacePartAt(int x, int y, PartTypeInfo typeInfo, int occupied, int layer, Entity movingPart = default,
+			Entity replacedPart = default, Entity replacedContainer = default)
 		{
 			if (occupied > 0 && !BasePart.IsStructural(typeInfo))
 			{
@@ -718,7 +771,9 @@ namespace Bpsim.Parts
 				{
 					for (int j = gridRect.yMin; j < gridRect.yMax; j++)
 					{
-						if ((i != 0 || j != 0) && m_partMap.TryGet(x + i, y + j, layer, out var part) && part.HasPart && !BasePart.IsStructural(EntityManager.GetComponentData<PartTypeValue>(part.Part).BaseValue))
+						if ((i != 0 || j != 0) && m_partMap.TryGet(x + i, y + j, layer, out var part)
+							&& part.HasPart && part.Part != movingPart && part.Part != replacedPart
+							&& part.Part != replacedContainer && !BasePart.IsStructural(EntityManager.GetComponentData<PartTypeValue>(part.Part).BaseValue))
 						{
 							return false;
 						}
@@ -916,6 +971,95 @@ namespace Bpsim.Parts
 			m_partMap.Clear();
 			SetDirty();
 			Update();
+		}
+
+		/// <summary>Moves the picked entity and updates containment on both cells.</summary>
+		internal bool TryMovePart(Entity part, int x, int y, Action beforeMove = null)
+		{
+			int layer = m_activeLayer;
+			if (!CanEdit || part == Entity.Null || !EntityManager.Exists(part) || GetPartLayer(part) != layer)
+			{
+				return false;
+			}
+			PartTransform transform = EntityManager.GetComponentData<PartTransform>(part);
+			if ((transform.X == x && transform.Y == y) || !FindPartGridAt(transform.X, transform.Y, out PartGridInfo source))
+			{
+				return false;
+			}
+			bool container = source.PartContainer == part;
+			if (!container && source.Part != part)
+			{
+				return false;
+			}
+
+			m_partMap.TryGet(x, y, layer, out PartGridInfo target);
+			PartTypeInfo typeInfo = EntityManager.GetComponentData<PartTypeValue>(part).BaseValue;
+			Entity replacedContainer = Entity.Null;
+			Entity replacedPart = Entity.Null;
+			if (container)
+			{
+				replacedContainer = target.PartContainer;
+				if (target.HasPart
+					&& !BasePart.CanBeContained(EntityManager.GetComponentData<PartTypeValue>(target.Part).BaseValue))
+				{
+					replacedPart = target.Part;
+				}
+			}
+			else if (BasePart.CanBeContained(typeInfo) && target.HasPartContainer)
+			{
+				replacedPart = target.Part;
+			}
+			else
+			{
+				replacedPart = target.Part;
+				replacedContainer = target.PartContainer;
+			}
+			int occupied = target.Occupied;
+			bool large = BasePart.IsLarge(typeInfo);
+			if (large && BasePart.GetGridRect(typeInfo).Contains(new Vector2Int(x - transform.X, y - transform.Y)))
+			{
+				occupied--; // A large part can move into its own previous footprint.
+			}
+			if (!CanPlacePartAt(x, y, typeInfo, occupied, layer, part, replacedPart, replacedContainer))
+			{
+				return false;
+			}
+
+			beforeMove?.Invoke();
+			if (replacedContainer != Entity.Null)
+			{
+				target.PartContainer = Entity.Null;
+				RemovePart(replacedContainer);
+			}
+			if (replacedPart != Entity.Null)
+			{
+				target.Part = Entity.Null;
+				SetLargePartGridAt(x, y, -1, replacedPart, layer);
+				RemovePart(replacedPart);
+			}
+			if (container)
+			{
+				source.PartContainer = Entity.Null;
+				target.PartContainer = part;
+			}
+			else
+			{
+				source.Part = Entity.Null;
+				target.Part = part;
+			}
+			SetPartGridAt(transform.X, transform.Y, source, layer);
+			SetPartGridAt(x, y, target, layer);
+			if (large)
+			{
+				SetLargePartGridAt(transform.X, transform.Y, -1, part, layer);
+				SetLargePartGridAt(x, y, 1, part, layer);
+			}
+			SetPartPosition(part, x, y);
+			UpdateContainer(source);
+			UpdateContainer(target);
+			UpdateNeighbours(transform.X, transform.Y, layer);
+			UpdateNeighbours(x, y, layer);
+			return true;
 		}
 
 		/// <summary>

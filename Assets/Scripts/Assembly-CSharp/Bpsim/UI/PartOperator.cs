@@ -119,7 +119,6 @@ namespace Bpsim.UI
 			m_placeButton.onDoubleClick.AddListener(OpenPartDrawingPanel);
 			m_eraseButton.onDoubleClick.AddListener(OpenPartDrawingPanel);
 			m_selectButton.onDoubleClick.AddListener(OpenPartSelectionPanel);
-			m_root.SceneScreen.DoubleClicked += OnScreenDoubleClicked;
 		}
 
 		private void Update()
@@ -135,27 +134,6 @@ namespace Bpsim.UI
 					"SelectButton" => PartOperationMode.Select, 
 					_ => PartOperationMode.None, 
 				};
-			}
-		}
-
-		private void OnScreenDoubleClicked(PointerEventData eventData)
-		{
-			Vector3 vector = SceneCamera.Instance.Camera.ScreenToWorldPoint(eventData.position);
-			PartManager instance = PartManager.Instance;
-			if (!instance.HasActiveScene()) return;
-			var scene = instance.ActiveScene;
-			var point = new float2(vector.x, vector.y);
-			Entity part = Entity.Null;
-			if (scene.Unmanaged.ActiveLayer == 0)
-			{
-				// The all-layers view is read-only, but still supports inspecting visible parts.
-				for (int layer = scene.Unmanaged.LayerCount; layer >= 1; layer--)
-					if (scene.Unmanaged.TryFindPartAtWorld(point, layer, out part)) break;
-			}
-			else scene.Unmanaged.TryFindPartAtWorld(point, out part);
-			if (part != Entity.Null)
-			{
-				OpenPartPropertyPanel(scene, part);
 			}
 		}
 

@@ -192,16 +192,16 @@ namespace Bpsim.Parts
 		private DependencyProperty<RectInt> m_selection;
 
 		/// <summary>长按判定阈值（秒），与 BPSS <c>ConstructionUI.PartLongPressDuration</c> 一致。</summary>
-		private const float PartLongPressDuration = 0.25f;
-
-		/// <summary>拖动判定阈值（1080p 下约 8 像素），随屏幕高度缩放，与 BPSS 的触屏/鼠标双阈值同义。</summary>
-		private const float PartDragThresholdPixels = 8f;
+		private const float PartLongPressDuration = 0.4f;
 
 		private bool m_partPressed;
 
 		private bool m_partDragging;
+		private bool m_partLongPressed;
+		private bool m_partMoved;
 
 		private Entity m_partPressEntity;
+		private PartScene m_partPressScene;
 
 		private int m_partPressX;
 
@@ -213,15 +213,17 @@ namespace Bpsim.Parts
 
 		private Vector2 m_partPressWorldPosition;
 
-		private float2 m_partBaseOffset;
-
-		private float m_partBaseRotationDegrees;
-
-		private float2 m_partBaseScale;
+		private PartFreeTransform m_partStartFree;
 		/// <summary>按下那一刻，手里这个件是否允许叠放进该格（框/绳/弹簧的 structural 分支）。</summary>
 		private bool m_partPressPaintable;
+		private bool m_partPressPlaceOnClick;
+		private bool m_rightEraseRecorded;
+		private bool m_touchPlacementPending;
+		private Vector2 m_touchPlacementStart;
 
 		public PartDrawingSettings Settings => m_settings;
+
+		internal bool HasPartPress => m_partPressed;
 
 		public DependencyProperty<RectInt> Selection => m_selection;
 
@@ -246,6 +248,9 @@ namespace Bpsim.Parts
 
 		private void OnSceneSelected(PartScene partScene)
 		{
+			CancelPartInteraction(m_partPressScene);
+			m_touchPlacementPending = false;
+			m_rightEraseRecorded = false;
 			m_selection.Value = partScene.State.Selection;
 		}
 
@@ -257,11 +262,18 @@ namespace Bpsim.Parts
 			}
 			UserInterface instance = UserInterface.Instance;
 			PartOperationMode mode = instance.PartOperator.Mode;
+			if (m_partPressed && (partManager.IsSimulating || HasActiveBuildTool(instance) || !IsQuickBuildEnabled
+				|| mode == PartOperationMode.Select || partManager.ActiveScene.Unmanaged.GetPartLayer(m_partPressEntity) != partManager.ActiveScene.Unmanaged.ActiveLayer))
+			{
+				CancelPartInteraction(m_partPressScene);
+			}
 			if (!partManager.IsSimulating && instance.IsMagnifierPreviewing)
 			{
 				// BPLE's preview state owns the canvas gesture. Cancel a pending
 				// quickbuild press so a tap/drag cannot place a part underneath it.
 				CancelPartInteraction(partManager.ActiveScene);
+				m_touchPlacementPending = false;
+				m_rightEraseRecorded = false;
 				m_selecting = false;
 				return;
 			}
@@ -269,6 +281,8 @@ namespace Bpsim.Parts
 			{
 				if (mode == PartOperationMode.Select)
 				{
+					m_touchPlacementPending = false;
+					m_rightEraseRecorded = false;
 					UpdateSelectionState(instance);
 				}
 				else
@@ -277,6 +291,8 @@ namespace Bpsim.Parts
 				}
 				return;
 			}
+			m_touchPlacementPending = false;
+			m_rightEraseRecorded = false;
 			switch (mode)
 			{
 			case PartOperationMode.Place:
@@ -331,13 +347,22 @@ namespace Bpsim.Parts
 			SceneScreen sceneScreen = userInterface.SceneScreen;
 			SceneScreen.PointerData previousPointer = sceneScreen.PreviousPointer;
 			SceneScreen.PointerData pointer = sceneScreen.Pointer;
+			if (!previousPointer.IsSecondaryPressed || !pointer.IsSecondaryPressed)
+			{
+				m_rightEraseRecorded = false;
+			}
 			if (pointer.IsMiddlePressed || previousPointer.IsMiddlePressed)
 			{
 				return;
 			}
-			// 右键按住沿拖动连续删除（BPSS 的 secondaryDragging 语义），按下的那一帧也删一格。
-			bool eraseHeld = pointer.IsSecondaryPressed && previousPointer.IsSecondaryPressed;
-			bool erasePressed = pointer.IsSecondaryPressed && !previousPointer.IsSecondaryPressed;
+			if (pointer.IsSecondaryPressed)
+			{
+				PartScene scene = partManager.ActiveScene;
+				CancelPartInteraction(scene);
+				m_touchPlacementPending = false;
+				EraseWithRightButton(scene, userInterface.BuildTool, pointer, previousPointer);
+				return;
+			}
 			// 左键在擦除工具下继续擦除，其余工具（含默认的查看模式）下改为放置。
 			bool toolEraseHeld = false;
 			bool toolErasePressed = false;
@@ -356,14 +381,28 @@ namespace Bpsim.Parts
 					placePressed = !previousPointer.IsPressed;
 				}
 			}
-			bool erasing = eraseHeld || erasePressed || toolEraseHeld || toolErasePressed;
-			bool placing = placeHeld || placePressed;
+			if (pointer.IsTouch && mode != PartOperationMode.Erase)
+			{
+				if (placePressed)
+				{
+					m_touchPlacementStart = pointer.Point;
+					m_touchPlacementPending = true;
+				}
+				m_touchPlacementPending &= !pointer.IsCanceled && !SceneScreen.ExceedsDragThreshold(m_touchPlacementStart, pointer.Point, touch: true);
+				placePressed = m_touchPlacementPending && previousPointer.IsPressed && !pointer.IsPressed;
+				if (!pointer.IsPressed) m_touchPlacementPending = false;
+				placeHeld = false;
+			}
+			else m_touchPlacementPending = false;
 			// 指针落在已有部件上时，左键先归「部件交互」（短按旋转 / 长按拖动），
 			// 否则会一边把光标下的部件拎起来、一边又往同一格刷一个新件。
-			if (UpdatePartInteraction(partManager, userInterface, mode))
+			if (UpdatePartInteraction(partManager, userInterface, mode, out Vector2Int? fillCell))
 			{
 				return;
 			}
+			placePressed |= fillCell.HasValue;
+			bool erasing = toolEraseHeld || toolErasePressed;
+			bool placing = placeHeld || placePressed;
 			if (!erasing && !placing)
 			{
 				return;
@@ -372,13 +411,13 @@ namespace Bpsim.Parts
 			Vector2 vector = SceneCamera.Instance.Camera.ScreenToWorldPoint(previousPointer.Point);
 			Vector2 vector2 = SceneCamera.Instance.Camera.ScreenToWorldPoint(pointer.Point);
 			float2 gridlessOffset = float2.zero;
-			bool singleCell = erasePressed || toolErasePressed || placePressed;
+			bool singleCell = toolErasePressed || placePressed;
 			if (singleCell)
 			{
 				// 单击那一帧没有拖动线段，取光标所在格作为落点；零长度线段若正好压在格线上，
 				// IsInside 的严格小于判断会一格都不命中，所以这里先吸附到格心。
 				Vector2 raw = vector2;
-				vector2 = new Vector2(Mathf.Round(vector2.x), Mathf.Round(vector2.y));
+				vector2 = fillCell.HasValue ? (Vector2)fillCell.Value : new Vector2(Mathf.Round(vector2.x), Mathf.Round(vector2.y));
 				vector = vector2;
 				if (placing && activeScene != null && activeScene.GridlessEnabled)
 				{
@@ -412,13 +451,25 @@ namespace Bpsim.Parts
 				Entity entity = partManager.EntitySpawner.FindPrefab(partTypeInfo);
 				if (entity != Entity.Null)
 				{
-					// quickbuild 放置的部件在落位那一刻按邻居自动对齐朝向（BPSS SetPartAt 的 autoalign）。
+					bool autoAlign = !partSelector.TryGetDraggedRotation(partTypeInfo.PartType, out float freeRotation);
 					PartCreationRequest request = new PartCreationRequest(entity, activeScene.SceneID, partTypeInfo, 0, 0, partSelector.Rotation, partSelector.Flipped).WithFreeTransform(new PartFreeTransform
 					{
 						Offset = gridlessOffset,
-						RotationDegrees = 0f,
+						RotationDegrees = freeRotation,
 						Scale = new float2(1f, 1f)
-					}).WithLayer(activeScene.Unmanaged.ActiveLayer).WithAutoAlign(true);
+					}).WithLayer(activeScene.Unmanaged.ActiveLayer).WithAutoAlign(autoAlign);
+					if (pointer.IsTouch || fillCell.HasValue)
+					{
+						int x = (int)vector2.x;
+						int y = (int)vector2.y;
+						if (activeScene.Unmanaged.CanPlaceBuildPartAt(x, y, partTypeInfo, Settings.Overlay))
+						{
+							userInterface.BuildTool?.Record("放置部件");
+							activeScene.Unmanaged.PlacePartAt(request.WithPosition(x, y), Settings.Overlay);
+							activeScene.Unmanaged.Update();
+						}
+						return;
+					}
 					IJobExtensions.Run(new PlacePartsJob
 					{
 						Overlay = Settings.Overlay,
@@ -430,6 +481,25 @@ namespace Bpsim.Parts
 			}
 		}
 
+		private void EraseWithRightButton(PartScene scene, BuildToolController buildTool, SceneScreen.PointerData pointer,
+			SceneScreen.PointerData previousPointer)
+		{
+			var camera = SceneCamera.Instance.Camera;
+			Vector2Int cell = Vector2Int.RoundToInt((Vector2)camera.ScreenToWorldPoint(pointer.Point));
+			if (previousPointer.IsSecondaryPressed
+				&& cell == Vector2Int.RoundToInt((Vector2)camera.ScreenToWorldPoint(previousPointer.Point)))
+			{
+				return;
+			}
+			ref PartSceneUnmanaged grid = ref scene.Unmanaged;
+			grid.EntityManager.CompleteAllTrackedJobs();
+			if (grid.TryRemoveBuildPartAt(cell.x, cell.y, m_rightEraseRecorded ? (Action)null : () => buildTool?.Record("删除部件")))
+			{
+				m_rightEraseRecorded = true;
+				grid.Update();
+			}
+		}
+
 		/// <summary>
 		/// quickbuild 下的「点按旋转 / 长按拖动」部件交互（BPSS <c>ConstructionUI</c> 的 press 跟踪逻辑）。
 		/// </summary>
@@ -437,9 +507,8 @@ namespace Bpsim.Parts
 		/// 返回 true 表示这一帧的指针已被部件交互消费，调用方不能再往场上刷笔刷。
 		/// 拖动期间只改 <see cref="PartFreeTransform.Offset" />（由 <see cref="PartFreeTransformSystem" />
 		/// 的 Burst 作业每帧合成进 LocalTransform），完全不碰网格表；松手时才落一次
-		/// <see cref="PartSceneUnmanaged.TryMovePartContent" />，所以拖动过程没有重建网格或邻域查询的开销。
-		/// 笔刷仍然优先：开启覆盖（Overlay）或选中的是结构件（绳/弹簧，本来就允许压在已有件上）时，
-		/// 以及光标停在「空框」上且选中的是可被包容件时，都把点击让给放置逻辑，避免挡住「往框里塞箱子」这类常规操作。
+		/// <see cref="PartSceneUnmanaged.TryMovePart" />，所以拖动过程没有重建网格或邻域查询的开销。
+		/// 网格模式下，从已有部件开始的拖动用于搬运。点击空框或使用覆盖笔刷时可以在松手后放置。
 		/// </remarks>
 		/// <summary>按下在已有部件上之后，这一下归谁。</summary>
 		public enum PartPressAction
@@ -477,8 +546,9 @@ namespace Bpsim.Parts
 			return PartPressAction.None;
 		}
 
-		private bool UpdatePartInteraction(PartManager partManager, UserInterface userInterface, PartOperationMode mode)
+		private bool UpdatePartInteraction(PartManager partManager, UserInterface userInterface, PartOperationMode mode, out Vector2Int? fillCell)
 		{
+			fillCell = null;
 			SceneScreen sceneScreen = userInterface.SceneScreen;
 			SceneScreen.PointerData pointer = sceneScreen.Pointer;
 			SceneScreen.PointerData previousPointer = sceneScreen.PreviousPointer;
@@ -492,7 +562,7 @@ namespace Bpsim.Parts
 			{
 				return false;
 			}
-			if (!pointer.HasValue)
+			if (!pointer.HasValue || pointer.IsCanceled)
 			{
 				// 指针跑到 UI 上（PointerData.Empty）时按取消处理，避免部件卡在半拎起的状态。
 				CancelPartInteraction(activeScene);
@@ -511,46 +581,35 @@ namespace Bpsim.Parts
 				{
 					return false;
 				}
-				if (m_settings.Overlay)
+				bool overlay = mode == PartOperationMode.Place && m_settings.Overlay;
+				if (activeScene.GridlessEnabled && overlay)
 				{
 					// 开着覆盖时笔刷可以压掉已有部件，这时点击一律归放置。
 					return false;
 				}
 				PartSelector partSelector = userInterface.PartSelector;
 				PartTypeInfo selectedTypeInfo = new PartTypeInfo(partSelector.PartType, partSelector.PartIndex);
-				// 手里是框/绳/弹簧时，笔刷允许把件叠在已有部件上（CanPlacePartAt 的 structural 分支）。
-				// 这种情况不能一按下就归搬运，否则「从已有部件上接着画墙」会变成把它拖走；
-				// 先记下这个状态，等指针真的移动了再决定这一下是接着画还是搬运（见下面的阈值分支）。
-				m_partPressPaintable = BasePart.IsStructural(selectedTypeInfo);
 				Vector2 world = SceneCamera.Instance.Camera.ScreenToWorldPoint(pointer.Point);
-				if (!activeScene.Unmanaged.TryFindPartAtWorld(new float2(world.x, world.y), out Entity entity))
+				if (!activeScene.Unmanaged.TryPickPartForDrag(new float2(world.x, world.y), out Entity entity))
 				{
 					return false;
 				}
 				PartTypeInfo pickedTypeInfo = activeScene.Unmanaged.EntityManager.GetComponentData<PartTypeValue>(entity).Value;
 				PartTransform pickedTransform = activeScene.Unmanaged.EntityManager.GetComponentData<PartTransform>(entity);
-				if (BasePart.IsContainer(pickedTypeInfo) && BasePart.CanBeContained(selectedTypeInfo))
-				{
-					// 空框 + 手里是箱子：这一下是「把箱子塞进框里」，让笔刷去放。
-					int pickedLayer = activeScene.Unmanaged.GetPartLayer(entity);
-					if (activeScene.Unmanaged.FindPartGridAt(pickedTransform.X, pickedTransform.Y, pickedLayer, out PartGridInfo pickedGrid) && pickedGrid.HasPartContainer && !pickedGrid.HasPart)
-					{
-						return false;
-					}
-				}
+				bool canPlace = activeScene.Unmanaged.CanPlaceBuildPartAt(pickedTransform.X, pickedTransform.Y, selectedTypeInfo, overlay);
+				m_partPressPaintable = activeScene.GridlessEnabled && mode == PartOperationMode.Place && BasePart.IsStructural(selectedTypeInfo) && canPlace;
+				m_partPressPlaceOnClick = canPlace && (overlay || (BasePart.IsContainer(pickedTypeInfo) && BasePart.CanBeContained(selectedTypeInfo)));
 				m_partPressed = true;
 				m_partDragging = false;
 				m_partPressEntity = entity;
+				m_partPressScene = activeScene;
 				// 按下格取部件自己的格坐标，而不是指针下方的格：无网格平移后指针可能落在相邻格上。
 				m_partPressX = pickedTransform.X;
 				m_partPressY = pickedTransform.Y;
 				m_partPressTime = 0f;
 				m_partPressScreenPosition = pointer.Point;
 				m_partPressWorldPosition = world;
-				PartFreeTransform freeTransform = activeScene.Unmanaged.GetPartFreeTransform(entity);
-				m_partBaseOffset = freeTransform.Offset;
-				m_partBaseRotationDegrees = freeTransform.RotationDegrees;
-				m_partBaseScale = freeTransform.Scale;
+				m_partStartFree = activeScene.Unmanaged.GetPartFreeTransform(entity);
 				return true;
 			}
 			if (!activeScene.Unmanaged.EntityManager.Exists(m_partPressEntity))
@@ -562,20 +621,14 @@ namespace Bpsim.Parts
 			if (!m_partDragging)
 			{
 				m_partPressTime += Time.unscaledDeltaTime;
-				float threshold = PartDragThresholdPixels * Mathf.Max(0.5f, (float)Screen.height / 1080f);
-				float dragDistance = (pointer.Point - m_partPressScreenPosition).magnitude;
-				bool moved = dragDistance >= threshold;
+				bool moved = SceneScreen.ExceedsDragThreshold(m_partPressScreenPosition, pointer.Point, pointer.IsTouch);
 				// 只有「没动」的按住才算长按：慢慢拉一条墙不该在满 0.25 秒时突然变成搬箱子。
-				bool held = !moved && m_partPressTime >= PartLongPressDuration;
-				switch (DecidePartPress(moved, held, m_partPressPaintable))
+				bool held = pointer.IsPressed && !moved && m_partPressTime >= PartLongPressDuration;
+				switch (DecidePartPress(moved, held, m_partPressPaintable && !pointer.IsTouch))
 				{
 				case PartPressAction.Drag:
 					m_partDragging = true;
-					BuildToolController buildTool = userInterface.BuildTool;
-					if (buildTool != null)
-					{
-						buildTool.Record("拖动部件");
-					}
+					m_partLongPressed |= held;
 					break;
 				case PartPressAction.Paint:
 					// 手里是框/绳/弹簧，这一格本来就能叠着放：把点击还给笔刷，按原来的方式接着画。
@@ -585,35 +638,41 @@ namespace Bpsim.Parts
 			}
 			if (m_partDragging)
 			{
+				m_partMoved |= SceneScreen.ExceedsDragThreshold(m_partPressScreenPosition, pointer.Point, pointer.IsTouch);
+				float2 pointerDelta = new float2(currentWorld.x - m_partPressWorldPosition.x, currentWorld.y - m_partPressWorldPosition.y);
+				PartFreeTransform pose = m_partStartFree;
 				if (released)
 				{
-					// 落格按「按下格 + 指针相对按下点的位移」算：拖动中部件一直带着自由偏移跟手，
-					// 松手时把这段位移折算回格数，才不会因为偏移而跳一下。
-					int dropX = m_partPressX + (int)Math.Round(currentWorld.x - m_partPressWorldPosition.x);
-					int dropY = m_partPressY + (int)Math.Round(currentWorld.y - m_partPressWorldPosition.y);
-					bool moved = activeScene.Unmanaged.TryMovePartContent(m_partPressX, m_partPressY, dropX, dropY);
-					RestorePartFreeTransform(activeScene);
+					bool gridless = activeScene.GridlessEnabled;
+					var source = new Vector2Int(m_partPressX, m_partPressY);
+					Vector2Int cell = QuickBuildDrag.GetSceneDropCell(source, m_partPressWorldPosition, currentWorld, gridless);
+					Vector2Int cellDelta = cell - source;
 					Entity movedPart = m_partPressEntity;
+					bool openProperties = m_partLongPressed && !m_partMoved;
+					pose.Offset = gridless ? pose.Offset + (pointerDelta - new float2(cellDelta.x, cellDelta.y)) : float2.zero;
+					RestorePartFreeTransform(activeScene);
 					ResetPartInteraction();
-					if (moved)
+					if (openProperties)
 					{
-						// 落位后按新邻居重算朝向（BPSS SetPartAt 的 autoalign 参数）。
-						activeScene.Unmanaged.TryAutoAlignPart(movedPart);
+						userInterface.PartOperator.OpenPartPropertyPanel(activeScene, movedPart);
+						return true;
 					}
+					QuickBuildDrag.CommitSceneDrop(activeScene, movedPart, cell, pose, () => userInterface.BuildTool?.Record("拖动部件"));
 					return true;
 				}
-				// 拖动中只写自由偏移，让 PartFreeTransformSystem 合成到渲染变换上；网格表保持原样。
-				float2 delta = new float2(currentWorld.x - m_partPressWorldPosition.x, currentWorld.y - m_partPressWorldPosition.y);
-				activeScene.Unmanaged.TrySetPartFree(m_partPressEntity, new PartFreeTransform
-				{
-					Offset = m_partBaseOffset + delta,
-					RotationDegrees = m_partBaseRotationDegrees,
-					Scale = m_partBaseScale
-				});
+				// 保留抓取点跟随指针，松手时再对齐网格。
+				pose.Offset += pointerDelta;
+				activeScene.Unmanaged.TrySetPartFree(m_partPressEntity, pose);
 				return true;
 			}
 			if (released)
 			{
+				if (m_partPressPlaceOnClick)
+				{
+					fillCell = new Vector2Int(m_partPressX, m_partPressY);
+					ResetPartInteraction();
+					return false;
+				}
 				// 短按：步进一个朝向单位（BPSS ConstructionUI 的 pointer.up 分支）。
 				BuildToolController buildTool2 = userInterface.BuildTool;
 				if (buildTool2 != null)
@@ -651,23 +710,22 @@ namespace Bpsim.Parts
 			{
 				return;
 			}
-			partScene.Unmanaged.TrySetPartFree(m_partPressEntity, new PartFreeTransform
-			{
-				Offset = m_partBaseOffset,
-				RotationDegrees = m_partBaseRotationDegrees,
-				Scale = m_partBaseScale
-			});
+			partScene.Unmanaged.TrySetPartFree(m_partPressEntity, m_partStartFree);
 		}
 
 		private void ResetPartInteraction()
 		{
 			m_partPressed = false;
 			m_partDragging = false;
+			m_partLongPressed = false;
+			m_partMoved = false;
 			m_partPressEntity = Entity.Null;
+			m_partPressScene = null;
 			m_partPressX = 0;
 			m_partPressY = 0;
 			m_partPressTime = 0f;
 			m_partPressPaintable = false;
+			m_partPressPlaceOnClick = false;
 		}
 
 		private void UpdateSelectionState(UserInterface userInterface)
@@ -715,7 +773,11 @@ namespace Bpsim.Parts
 				if (mode == PartOperationMode.Place)
 				{
 					Entity entity = partManager.EntitySpawner.FindPrefab(partTypeInfo);
-					PartCreationRequest request = new PartCreationRequest(entity, activeScene.SceneID, partTypeInfo, 0, 0, partSelector.Rotation, partSelector.Flipped);
+					partSelector.TryGetDraggedRotation(partTypeInfo.PartType, out float freeRotation);
+					var freeTransform = PartFreeTransform.Identity;
+					freeTransform.RotationDegrees = freeRotation;
+					PartCreationRequest request = new PartCreationRequest(entity, activeScene.SceneID, partTypeInfo, 0, 0, partSelector.Rotation, partSelector.Flipped)
+						.WithFreeTransform(freeTransform);
 					IJobExtensions.Run(new PlacePartsJob
 					{
 						Overlay = Settings.Overlay,

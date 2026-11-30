@@ -17,8 +17,7 @@ namespace Bpsim.UI
 		None = 0,
 
 		/// <summary>
-		/// 历史值，工具栏不再提供：单击部件打开属性菜单已经由双击手势覆盖
-		/// （<see cref="T:Bpsim.UI.PartOperator" /> 订阅了 <c>SceneScreen.DoubleClicked</c>）。
+		/// 历史值，工具栏不再提供：部件属性菜单由场景长按打开。
 		/// </summary>
 		Adjust = 1,
 

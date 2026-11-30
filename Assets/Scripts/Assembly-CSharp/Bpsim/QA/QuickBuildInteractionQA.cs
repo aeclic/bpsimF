@@ -1,6 +1,7 @@
 #if UNITY_EDITOR
 using System.Collections;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using Bpsim.Parts;
 using Bpsim.UI;
@@ -9,6 +10,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.LowLevel;
+using UnityEngine.UI;
 
 namespace Bpsim.QA
 {
@@ -124,6 +126,12 @@ namespace Bpsim.QA
 			yield return CheckAutoAlignFlip(scene, manager);
 			yield return CheckStepRotation(scene, manager);
 			yield return CheckDragAndRealign(scene, manager);
+			yield return CheckStackedDrag(scene, manager);
+			yield return ClearScene(scene);
+			CheckGridPointerInteractions(scene, manager);
+			yield return CheckPaletteToolSwitch();
+			CheckPaletteSelectionState();
+			yield return CheckPaletteDragFeedback(scene);
 
 			Finish();
 		}
@@ -181,8 +189,6 @@ namespace Bpsim.QA
 			// 手柄（手里选着轮子）压在已有部件上：放不下，移动即搬运。
 			Check("press | wheel brush on frame grabs", PartDrawer.DecidePartPress(true, false, BasePart.IsStructural(new PartTypeInfo(PartType.NormalWheel, 0))) == PartDrawer.PartPressAction.Drag);
 			// 手里选着铁框压在同一格上：放得下，移动即接着画。
-			Check("press | frame brush on frame paints", PartDrawer.DecidePartPress(true, false, BasePart.IsStructural(new PartTypeInfo(PartType.MetalFrame, 0))) == PartDrawer.PartPressAction.Paint);
-			Check("press | rope brush on frame paints", PartDrawer.DecidePartPress(true, false, BasePart.IsStructural(new PartTypeInfo(PartType.Rope, 0))) == PartDrawer.PartPressAction.Paint);
 		}
 
 		// ---------------------------------------------------------------- 场景内
@@ -374,6 +380,306 @@ namespace Bpsim.QA
 
 		// ---------------------------------------------------------------- 工具
 
+		private IEnumerator CheckStackedDrag(PartScene scene, PartManager manager)
+		{
+			yield return ClearScene(scene);
+			var frameInfo = new PartTypeInfo(PartType.MetalFrame, 0);
+			var cargoInfo = new PartTypeInfo(PartType.Pig, 0);
+			Entity sourceFrame = Place(scene, manager, frameInfo, 0, 0, 0, false, false);
+			Entity cargo = Place(scene, manager, cargoInfo, 0, 0, 0, false, false);
+			Entity targetFrame = Place(scene, manager, frameInfo, 2, 0, 0, false, false);
+			Entity occupied = Place(scene, manager, cargoInfo, 4, 0, 0, false, false);
+			Check("stacked drag creates both slots", sourceFrame != Entity.Null && cargo != Entity.Null && targetFrame != Entity.Null && occupied != Entity.Null);
+			if (sourceFrame == Entity.Null || cargo == Entity.Null || targetFrame == Entity.Null || occupied == Entity.Null) yield break;
+
+			Check("stacked drag picks cargo first", scene.Unmanaged.TryPickPartForDrag(default, out Entity picked) && picked == cargo);
+			bool recorded = false;
+			Check("stacked drag rejects no-op without recording", !scene.Unmanaged.TryMovePart(cargo, 0, 0, () => recorded = true) && !recorded);
+			EntityManager em = manager.System.EntityManager;
+			Check("invalid drop preserves original containment", em.GetComponentData<ContainedPart>(sourceFrame).Value == cargo);
+			Check("stacked drag moves the selected entity into a compatible frame", scene.Unmanaged.TryMovePart(picked, 2, 0, () => recorded = true) && recorded);
+			Check("stacked drag leaves source frame registered", scene.Unmanaged.FindPartGridAt(0, 0, out PartGridInfo source) && source.PartContainer == sourceFrame && !source.HasPart);
+			Check("stacked drag refreshes both containment links", em.GetComponentData<ContainedPart>(sourceFrame).Value == Entity.Null
+				&& em.GetComponentData<ContainedPart>(targetFrame).Value == cargo && em.GetComponentData<PartContainerValue>(cargo).Value == targetFrame);
+			Check("stacked drag replaces occupied cargo", scene.Unmanaged.TryMovePart(cargo, 4, 0, () => recorded = true) && recorded
+				&& scene.Unmanaged.FindPartAt(4, 0, out Entity droppedCargo) && droppedCargo == cargo);
+			Entity replacementCargo = Place(scene, manager, cargoInfo, 6, 0, 0, false, false);
+			Entity replacementFrame = Place(scene, manager, frameInfo, 6, 0, 0, false, false);
+			Check("stacked drag replaces frame and keeps its compatible cargo", replacementCargo != Entity.Null && replacementFrame != Entity.Null
+				&& scene.Unmanaged.TryMovePart(sourceFrame, 6, 0)
+				&& scene.Unmanaged.FindPartGridAt(6, 0, out PartGridInfo finalGrid)
+				&& finalGrid.PartContainer == sourceFrame && finalGrid.Part == replacementCargo
+				&& em.GetComponentData<PartContainerValue>(replacementCargo).Value == sourceFrame);
+		}
+
+		private static void CheckGridPointerInteractions(PartScene scene, PartManager manager)
+		{
+			UserInterface ui = UserInterface.Instance;
+			SceneScreen screen = ui.SceneScreen;
+			const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+			FieldInfo previousField = typeof(SceneScreen).GetField("m_previousPointer", privateInstance);
+			FieldInfo pointerField = typeof(SceneScreen).GetField("m_pointer", privateInstance);
+			MethodInfo updateTool = typeof(BuildToolController).GetMethod("Update", privateInstance);
+			SceneScreen.PointerData original = screen.Pointer;
+			SceneScreen.PointerData previous = screen.PreviousPointer;
+			bool oldOverlay = manager.PartDrawer.Settings.Overlay;
+			bool oldGridless = scene.GridlessEnabled;
+			bool oldQuickBuild = UserSettings.Instance.InteractionSettings.QuickBuild;
+			var frame = new PartTypeInfo(PartType.MetalFrame, 0);
+			var pig = new PartTypeInfo(PartType.Pig, 0);
+			EntityManager em = manager.System.EntityManager;
+			try
+			{
+				scene.GridlessEnabled = false;
+				manager.PartDrawer.Settings.Overlay = false;
+				UserSettings.Instance.InteractionSettings.QuickBuild = true;
+				ui.PartSelector.SelectForPlacement(frame, 0, false);
+				Entity sourceFrame = Place(scene, manager, frame, -3, 0, 0, false, false);
+				Entity sourcePart = Place(scene, manager, pig, -3, 0, 0, false, false);
+				Entity targetFrame = Place(scene, manager, frame, 0, 0, 0, false, false);
+				Entity targetPart = Place(scene, manager, pig, 0, 0, 0, false, false);
+				int before = ui.BuildTool.History.Count;
+				Step(-3);
+				Step(-3, left: true);
+				Step(0.2f, left: true);
+				Check("quickbuild drag | hold preserves both cells", Grid(-3).Part == sourcePart && Grid(0).Part == targetPart);
+				Step(0.2f);
+				Check("quickbuild drag | selected frame brush allows moving cargo", Grid(-3).PartContainer == sourceFrame && !Grid(-3).HasPart
+					&& Grid(0).PartContainer == targetFrame && Grid(0).Part == sourcePart && !em.Exists(targetPart));
+				Check("quickbuild drag | one undo and snapped offset", ui.BuildTool.History.Count == before + 1
+					&& Unity.Mathematics.math.lengthsq(scene.Unmanaged.GetPartFreeTransform(sourcePart).Offset) < 1e-8f);
+
+				before = ui.BuildTool.History.Count;
+				Step(0, right: true);
+				Check("right click | removes cargo and clears containment", Grid(0).PartContainer == targetFrame && !Grid(0).HasPart
+					&& em.GetComponentData<ContainedPart>(targetFrame).Value == Entity.Null);
+				Step(0.2f, right: true);
+				Check("right click | hold and same-cell motion preserve frame", Grid(0).PartContainer == targetFrame);
+				Step(-3, right: true);
+				Check("right click | entering another cell deletes one part", !Grid(-3).HasPartContainer && Grid(0).PartContainer == targetFrame
+					&& ui.BuildTool.History.Count == before + 1);
+				Step(0);
+				Step(0, right: true);
+				Check("right click | second click deletes frame", !Grid(0).HasPartContainer && ui.BuildTool.History.Count == before + 2);
+				Step(0);
+				ui.BuildTool.Undo();
+				Check("right click | undo restores the last removed frame", Grid(0).HasPartContainer && !Grid(0).HasPart && !Grid(-3).HasPartContainer);
+
+				ui.PartSelector.SelectForPlacement(pig, 0, false);
+				Step(0, left: true);
+				Check("empty frame | press waits to fill", !Grid(0).HasPart);
+				Step(0);
+				Check("empty frame | click fills", Grid(0).HasPart);
+				Entity emptyFrame = Place(scene, manager, frame, 3, 0, 0, false, false);
+				Entity cargo = Grid(0).Part;
+				Step(3, left: true);
+				Step(0, left: true);
+				Step(0);
+				Check("empty frame | drag replaces frame and preserves cargo", !Grid(3).HasPartContainer
+					&& Grid(0).PartContainer == emptyFrame && Grid(0).Part == cargo);
+
+				Entity toolbarSource = Place(scene, manager, frame, -3, 0, 0, false, false);
+				Entity toolbarTarget = Place(scene, manager, frame, 3, 0, 0, false, false);
+				ui.BuildTool.SetTool(BuildTool.Move);
+				Step(-2.6f, left: true);
+				Step(0, left: true);
+				Check("move tool | passes over occupied cell without replacement", Grid(-3).PartContainer == toolbarSource
+					&& Grid(0).PartContainer == emptyFrame && Grid(0).Part == cargo);
+				Check("move tool | keeps the off-center grab point", Mathf.Abs(scene.Unmanaged.GetPartFreeTransform(toolbarSource).Offset.x - 2.6f) < 0.001f);
+				Step(2.6f);
+				Check("move tool | off-center release replaces the pointer cell", !Grid(-3).HasPartContainer
+					&& Grid(0).PartContainer == emptyFrame && Grid(3).PartContainer == toolbarSource && !em.Exists(toolbarTarget));
+
+				ui.BuildTool.SetTool(BuildTool.Move);
+				before = ui.BuildTool.History.Count;
+				Step(3, left: true);
+				Step(0, left: true);
+				previousField.SetValue(screen, screen.Pointer);
+				pointerField.SetValue(screen, SceneScreen.PointerData.Empty);
+				updateTool.Invoke(ui.BuildTool, null);
+				Check("move tool | leaving canvas restores preview and retains both cells", Grid(0).PartContainer == emptyFrame
+					&& Grid(3).PartContainer == toolbarSource && ui.BuildTool.History.Count == before
+					&& Unity.Mathematics.math.lengthsq(scene.Unmanaged.GetPartFreeTransform(toolbarSource).Offset) < 1e-8f);
+
+				ui.BuildTool.SetTool(BuildTool.None);
+				scene.Unmanaged.ClearParts();
+				var wings = new PartTypeInfo(PartType.Wings, 1);
+				Entity dragged = Place(scene, manager, wings, -3, 0, 2, false, false);
+				Entity displaced = Place(scene, manager, new PartTypeInfo(PartType.Wings, 0), 1, 0, 0, true, false);
+				Entity neighbor = Place(scene, manager, frame, 0, 0, 0, false, false);
+				Check("grid drag | variant and occupied destination are available", dragged != Entity.Null && displaced != Entity.Null && neighbor != Entity.Null);
+				if (dragged == Entity.Null || displaced == Entity.Null || neighbor == Entity.Null) return;
+
+				var originalPose = PartFreeTransform.Identity;
+				originalPose.Offset.x = 0.35f;
+				originalPose.RotationDegrees = 12f;
+				originalPose.DrawLayer = 2;
+				scene.Unmanaged.TrySetPartFree(dragged, originalPose);
+				ui.PartSelector.SelectForPlacement(frame, 0, false);
+				manager.PartDrawer.Settings.Overlay = true;
+				Step(-2.65f, touch: true);
+				Step(-2.65f, left: true, touch: true);
+				Step(0.6f, left: true, touch: true);
+				Check("grid drag | touch preview follows the pointer without changing occupancy", Grid(-3).Part == dragged
+					&& Grid(1).Part == displaced && Mathf.Abs(scene.Unmanaged.GetPartFreeTransform(dragged).Offset.x - 3.6f) < 0.001f);
+				Step(0.85f, left: true, touch: true);
+				Check("grid drag | preview continues moving within the same cell", Grid(1).Part == displaced
+					&& Mathf.Abs(scene.Unmanaged.GetPartFreeTransform(dragged).Offset.x - 3.85f) < 0.001f);
+				Step(0.6f, touch: true);
+				Check("grid drag | overlay does not take over a drag from a part", Grid(-3).IsEmpty
+					&& Grid(1).Part == dragged && !em.Exists(displaced) && Grid(0).PartContainer == neighbor);
+
+				PartTransform landed = em.Exists(dragged) ? em.GetComponentData<PartTransform>(dragged) : default;
+				PartFreeTransform landedFree = scene.Unmanaged.GetPartFreeTransform(dragged);
+				Check("grid drag | snaps offset and keeps original rotation, flip and draw layer", landed.X == 1 && landed.Rotation == 2
+					&& !landed.Flipped && landedFree.RotationDegrees == 12f && landedFree.DrawLayer == 2
+					&& Unity.Mathematics.math.lengthsq(landedFree.Offset) < 1e-8f);
+				Toggle selected = System.Array.Find(ui.PartSelector.GetComponentsInChildren<Toggle>(true),
+					toggle => toggle.name == $"Item_{(int)wings.PartType}");
+				Check("grid drag | dropped part selects its palette row and variant", selected != null && selected.isOn
+					&& ui.PartSelector.PartType == wings.PartType && ui.PartSelector.PartIndex == wings.PartIndex
+					&& ui.PartSelector.Rotation == 2 && !ui.PartSelector.Flipped);
+
+				manager.PartDrawer.Settings.Overlay = false;
+				Place(scene, manager, frame, 3, 0, 0, false, false);
+				Step(4, left: true);
+				Step(4);
+				Check("grid drag | mouse placement copies the variant and heading beside a frame", MatchesDraggedPart(Grid(4).Part));
+				Place(scene, manager, frame, 5, 0, 0, false, false);
+				ui.PartSelector.SelectForPlacement(frame.PartType);
+				ui.PartSelector.SelectForPlacement(wings.PartType);
+				Step(6, left: true, touch: true);
+				Step(6, touch: true);
+				Check("grid drag | touch placement copies the variant and heading beside a frame", MatchesDraggedPart(Grid(6).Part));
+
+				var tail = new PartTypeInfo(PartType.MetalTail, 0);
+				Place(scene, manager, frame, -7, 0, 0, false, false);
+				Vector2 tailDrop = SceneCamera.Instance.Camera.WorldToScreenPoint(new Vector3(-6, 0));
+				bool tailPlaced = QuickBuildDrag.PlaceFromPalette(tail, 0, false, tailDrop);
+				Check("palette drag | remembers the actual auto-aligned heading", tailPlaced && Grid(-6).HasPart
+					&& em.GetComponentData<PartTransform>(Grid(-6).Part).Flipped && ui.PartSelector.PartType == tail.PartType
+					&& ui.PartSelector.Flipped);
+				Place(scene, manager, frame, -3, 0, 0, false, false);
+				Step(-4, left: true);
+				Step(-4);
+				Check("palette drag | next click retains remembered flip beside an opposite neighbor", Grid(-4).HasPart
+					&& em.GetComponentData<PartTypeValue>(Grid(-4).Part).Value == tail && em.GetComponentData<PartTransform>(Grid(-4).Part).Flipped);
+
+				bool MatchesDraggedPart(Entity entity)
+				{
+					if (entity == Entity.Null) return false;
+					PartTransform transform = em.GetComponentData<PartTransform>(entity);
+					return em.GetComponentData<PartTypeValue>(entity).Value == wings && transform.Rotation == 2 && !transform.Flipped
+						&& scene.Unmanaged.GetPartFreeTransform(entity).RotationDegrees == 12f;
+				}
+			}
+			finally
+			{
+				if (ui.BuildTool.CurrentTool != BuildTool.None) ui.BuildTool.SetTool(BuildTool.None);
+				pointerField.SetValue(screen, original);
+				previousField.SetValue(screen, previous);
+				manager.PartDrawer.Settings.Overlay = oldOverlay;
+				scene.GridlessEnabled = oldGridless;
+				UserSettings.Instance.InteractionSettings.QuickBuild = oldQuickBuild;
+			}
+
+			PartGridInfo Grid(int x)
+			{
+				scene.Unmanaged.FindPartGridAt(x, 0, out PartGridInfo grid);
+				return grid;
+			}
+
+			void Step(float x, bool left = false, bool right = false, bool touch = false)
+			{
+				Vector2 point = SceneCamera.Instance.Camera.WorldToScreenPoint(new Vector3(x, 0f));
+				previousField.SetValue(screen, screen.Pointer);
+				pointerField.SetValue(screen, new SceneScreen.PointerData(left, right, false, point, Vector2.zero, 0f, Time.unscaledTime, isTouch: touch));
+				updateTool.Invoke(ui.BuildTool, null);
+				manager.PartDrawer.Update(manager);
+			}
+		}
+
+		private static IEnumerator CheckPaletteToolSwitch()
+		{
+			UserInterface ui = UserInterface.Instance;
+			var rows = ui.PartSelector.GetComponentsInChildren<PartPaletteDragSource>(true);
+			Check("palette drag rows exist", rows.Length > 1);
+			if (rows.Length < 2) yield break;
+			var click = new PointerEventData(EventSystem.current) { button = PointerEventData.InputButton.Left };
+			ui.BuildTool.SetTool(BuildTool.TransformMachine);
+			ExecuteEvents.Execute(rows[0].gameObject, click, ExecuteEvents.pointerClickHandler);
+			Check("palette click exits machine transform", ui.BuildTool.CurrentTool == BuildTool.None && ui.PartOperator.Mode == PartOperationMode.Place);
+			yield return new WaitForSecondsRealtime(0.35f);
+			ui.BuildTool.SetTool(BuildTool.TransformPart);
+			ExecuteEvents.Execute(rows[0].gameObject, click, ExecuteEvents.pointerClickHandler);
+			Check("click on existing selection exits part transform", rows[0].GetComponent<Toggle>().isOn && ui.BuildTool.CurrentTool == BuildTool.None && ui.PartOperator.Mode == PartOperationMode.Place);
+			ui.BuildTool.SetTool(BuildTool.Move);
+			ExecuteEvents.Execute(rows[1].gameObject, click, ExecuteEvents.pointerClickHandler);
+			Check("new palette selection exits move", rows[1].GetComponent<Toggle>().isOn && ui.BuildTool.CurrentTool == BuildTool.None && ui.PartOperator.Mode == PartOperationMode.Place);
+		}
+
+		private static IEnumerator CheckPaletteDragFeedback(PartScene scene)
+		{
+			UserInterface ui = UserInterface.Instance;
+			var row = System.Array.Find(ui.PartSelector.GetComponentsInChildren<PartPaletteDragSource>(),
+				item => item.name == $"Item_{(int)PartType.MetalFrame}");
+			Check("palette frame row available for drag feedback", row != null);
+			if (row == null) yield break;
+
+			var pointer = new PointerEventData(EventSystem.current)
+			{
+				button = PointerEventData.InputButton.Left,
+				position = new Vector2(-100, -100),
+				eligibleForClick = true
+			};
+			int undoCount = ui.BuildTool.History.Count;
+			ui.BuildTool.SetTool(BuildTool.TransformPart);
+			ExecuteEvents.Execute(row.gameObject, pointer, ExecuteEvents.beginDragHandler);
+			Transform preview = ui.Canvas.transform.Find("PaletteDragPreview");
+			Check("palette drag shows a nonblocking preview and exits transform", preview != null && !preview.GetComponent<CanvasGroup>().blocksRaycasts
+				&& ui.BuildTool.CurrentTool == BuildTool.None && !pointer.eligibleForClick);
+			if (preview == null) yield break;
+			var sourceIcon = (RectTransform)row.transform.Find("PartIcon");
+			var previewIcon = (RectTransform)preview.Find("PartIcon");
+			Check("palette preview has no background graphic", preview.GetComponent<Image>() == null);
+			Check("palette preview icon preserves source size", previewIcon != null && sourceIcon.rect.size == previewIcon.rect.size
+				&& sourceIcon.localScale == previewIcon.localScale);
+			var canvasRect = (RectTransform)ui.Canvas.transform;
+			RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect, pointer.position, ui.Canvas.worldCamera, out Vector2 expectedLocal);
+			Check("palette preview is centered at pointer", Vector2.Distance(((RectTransform)preview).anchoredPosition, expectedLocal) < 0.1f);
+			float invalidAlpha = preview.GetComponent<CanvasGroup>().alpha;
+			Check("palette preview shows invalid off-canvas drop", invalidAlpha < 1f);
+			yield return null;
+
+			var camera = SceneCamera.Instance.Camera;
+			Vector2Int cell = new Vector2Int(0, -2);
+			PartManager manager = PartManager.Instance;
+			Entity oldFrame = Place(scene, manager, new PartTypeInfo(PartType.MetalFrame, 0), cell.x, cell.y, 0, false, false);
+			Entity cargo = Place(scene, manager, new PartTypeInfo(PartType.Pig, 0), cell.x, cell.y, 0, false, false);
+			pointer.position = camera.WorldToScreenPoint(new Vector3(cell.x, cell.y));
+			ExecuteEvents.Execute(row.gameObject, pointer, ExecuteEvents.dragHandler);
+			float validAlpha = preview.GetComponent<CanvasGroup>().alpha;
+			Check("palette preview shows valid canvas drop", validAlpha > invalidAlpha, "point=" + pointer.position);
+			ExecuteEvents.Execute(row.gameObject, pointer, ExecuteEvents.endDragHandler);
+			Check("palette drop replaces frame and keeps cargo with one undo", oldFrame != Entity.Null && cargo != Entity.Null
+				&& scene.Unmanaged.FindPartGridAt(cell.x, cell.y, out PartGridInfo grid) && grid.HasPartContainer
+				&& grid.PartContainer != oldFrame && grid.Part == cargo && !scene.Unmanaged.EntityManager.Exists(oldFrame)
+				&& ui.BuildTool.History.Count == undoCount + 1);
+			yield return null;
+			Check("palette preview is cleared on release", preview == null);
+		}
+
+		private static void CheckPaletteSelectionState()
+		{
+			PartSelector selector = UserInterface.Instance.PartSelector;
+			var info = new PartTypeInfo(PartType.Wings, 0);
+			selector.SelectForPlacement(info, 3, true);
+			Check("part selection syncs type, variant, rotation and flip", selector.PartType == info.PartType && selector.PartIndex == info.PartIndex
+				&& selector.Rotation == 3 && selector.Flipped);
+			ScrollRect scroll = selector.GetComponentInChildren<ScrollRect>(true);
+			Check("part list has increased wheel and drag momentum", scroll != null && scroll.scrollSensitivity == 35f && scroll.decelerationRate == 0.35f);
+		}
+
 		private static PartTypeInfo? FindRotateCandidate(PartManager manager)
 		{
 			PartType[] candidates =
@@ -436,7 +742,8 @@ namespace Bpsim.QA
 			{
 				return Entity.Null;
 			}
-			return scene.Unmanaged.FindPartAt(x, y, out Entity part) ? part : Entity.Null;
+			if (!scene.Unmanaged.FindPartGridAt(x, y, out PartGridInfo grid)) return Entity.Null;
+			return BasePart.IsContainer(info) ? grid.PartContainer : grid.Part;
 		}
 
 		private static IEnumerator ClearScene(PartScene scene)

@@ -173,7 +173,11 @@ namespace Bpsim.Levels
 		/// Loads a schematics file into a fresh <see cref="PartScene"/> and selects it, the
 		/// way the scene tab view does after the dialog has loaded one.
 		/// </summary>
-		public static bool LoadSceneFile(string path, SchematicsFormat format, out string error)
+		/// <param name="flatGround">
+		/// true = 把读入的蓝图放进「超平坦」空白场景（与「加载存档」看到的一致）。
+		/// 关卡自带的初始载具传 false，继续用关卡自己的地形。
+		/// </param>
+		public static bool LoadSceneFile(string path, SchematicsFormat format, out string error, bool flatGround = true)
 		{
 			error = null;
 			PartManager partManager = PartManager.Instance;
@@ -193,7 +197,7 @@ namespace Bpsim.Levels
 			try
 			{
 				using Stream stream = FileAPI.ReadFileAsStream(path);
-				used = partManager.LoadScene(stream, Path.GetFileNameWithoutExtension(path), format);
+				used = partManager.LoadScene(stream, Path.GetFileNameWithoutExtension(path), format, flatGround);
 			}
 			catch (Exception) when (format != SchematicsFormat.Auto)
 			{
@@ -201,7 +205,7 @@ namespace Bpsim.Levels
 				try
 				{
 					using Stream stream = FileAPI.ReadFileAsStream(path);
-					used = partManager.LoadScene(stream, Path.GetFileNameWithoutExtension(path), SchematicsFormat.Auto);
+					used = partManager.LoadScene(stream, Path.GetFileNameWithoutExtension(path), SchematicsFormat.Auto, flatGround);
 				}
 				catch (Exception retryException)
 				{

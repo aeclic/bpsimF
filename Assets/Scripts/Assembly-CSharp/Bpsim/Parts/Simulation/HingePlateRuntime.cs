@@ -20,7 +20,8 @@ namespace Bpsim.Parts.Simulation
 	{
 		public int Group;
 		public byte HalfLayer;
-		public bool IsHalf => HalfLayer != 0;
+		public bool IsHalfBody;
+		public bool IsHalf => IsHalfBody;
 	}
 
 	internal static class HingePlateRuntime
@@ -108,7 +109,12 @@ namespace Bpsim.Parts.Simulation
 				Entity root = plates[index];
 				HingePlate plate = manager.GetComponentData<HingePlate>(root);
 				int group = firstGroup + groups[index];
-				var network = new HingePlateCollisionNetwork { Group = group, HalfLayer = PartBuildLayerUtility.GetLayer(manager, root) };
+				var network = new HingePlateCollisionNetwork
+				{
+					Group = group,
+					HalfLayer = PartBuildLayerUtility.GetLayer(manager, root),
+					IsHalfBody = true
+				};
 				manager.SetComponentData(plate.Left, network);
 				manager.SetComponentData(plate.Right, network);
 				Entity frame = manager.GetComponentData<PartContainerValue>(root).Value;
@@ -147,7 +153,7 @@ namespace Bpsim.Parts.Simulation
 			manager.AddComponentData(half, mass);
 			manager.AddComponentData(half, PhysicsVelocity.Zero);
 			manager.AddComponentData(half, new PhysicsDamping { Linear = 0.2f, Angular = 0.05f });
-			manager.AddComponentData(half, new HingePlateCollisionNetwork { HalfLayer = layer });
+			manager.AddComponentData(half, new HingePlateCollisionNetwork { HalfLayer = layer, IsHalfBody = true });
 			manager.AddComponentData(half, Constraint2D.CreateFromTransform(pose));
 			manager.AddSharedComponent(half, new PhysicsWorldIndex(0u));
 			PartPhysics.EnableGraphicalInterpolation(manager, half, new RigidTransform(pose.Rotation, pose.Position));

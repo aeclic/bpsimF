@@ -53,12 +53,17 @@ namespace Bpsim.UI
 			component.group = m_toggleGroup;
 			component.isOn = true;
 			tabItem.transform.Find("Name").GetComponent<Text>().text = scene.SceneName;
-			tabItem.transform.Find("CloseButton").GetComponent<Button>().onClick.AddListener(delegate
-			{
-				PartManager.Instance.UnloadScene(scene.SceneID);
-			});
+			tabItem.transform.Find("CloseButton").GetComponent<Button>().onClick.AddListener(() => ConfirmClose(scene));
 			UiThemeToggleCard.Attach(component);
 			UiThemeApplicator.ApplyTo(tabItem);
+		}
+
+		private static void ConfirmClose(PartScene scene)
+		{
+			int sceneId = scene.SceneID;
+			ConfirmationModal.Open(UserInterface.Instance, "CloseSceneConfirmation", "关闭场景",
+				"确定关闭「" + scene.SceneName + "」吗？\n未保存的修改将丢失。", "关闭",
+				() => PartManager.Instance.UnloadScene(sceneId));
 		}
 
 		private void OnSceneUnloaded(PartScene scene)

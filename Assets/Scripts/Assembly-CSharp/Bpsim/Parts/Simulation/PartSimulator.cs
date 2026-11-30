@@ -1,5 +1,6 @@
 using Bpsim.Collections;
 using Bpsim.Physics.Anvil;
+using Bpsim.Templates;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
@@ -257,11 +258,7 @@ namespace Bpsim.Parts.Simulation
 					{
 						continue;
 					}
-					BlobAssetReference<Unity.Physics.Collider> scaledCollider;
-					if (EntityManager.HasComponent<FrameShape>(part) && FrameShapeSystem.FeatureEnabled && EntityManager.GetComponentData<FrameShape>(part).Value != 0)
-						scaledCollider = FrameShapeSystem.BuildHull(EntityManager.GetComponentData<FrameShape>(part).Value, EntityManager.GetComponentData<FrameShapeOriginalCollider>(part).Value, scale);
-					else
-						scaledCollider = PartPhysics.CreateScaled(PhysicsColliderLookup[part].Value, scale);
+					var scaledCollider = PartPhysics.CreateScaledPart(EntityManager, part, PhysicsColliderLookup[part].Value, scale);
 					if (!scaledCollider.IsCreated)
 					{
 						// 形状暂不支持缩放（例如将来出现 MeshCollider），保留原碰撞体总好过没有。
@@ -336,6 +333,35 @@ namespace Bpsim.Parts.Simulation
 			/// </summary>
 			public bool CreateJoints;
 
+			private bool AllowsBracketConnection(Entity source, in PartAspect sourceAspect, Entity target,
+				in PartAspect targetAspect, BitDirection direction)
+			{
+				Entity sourceFrame = sourceAspect.PartContainer == Entity.Null ? source : sourceAspect.PartContainer;
+				Entity targetFrame = targetAspect.PartContainer == Entity.Null ? target : targetAspect.PartContainer;
+				if (sourceFrame == targetFrame) return true;
+
+				PartAspect sourceOuter = PartAspectLookup[sourceFrame];
+				PartAspect targetOuter = PartAspectLookup[targetFrame];
+				bool sourceBracket = sourceOuter.BaseTypeInfo.BelongsTo(BasePart.BracketFrame);
+				bool targetBracket = targetOuter.BaseTypeInfo.BelongsTo(BasePart.BracketFrame);
+				if (sourceBracket == targetBracket) return true;
+
+				// BPLE removes the frame weld unless the parts inside the frames could
+				// connect by themselves. Apply that rule before building the joint graph.
+				Entity a = BasePart.IsContainerResolved(sourceOuter.BaseTypeInfo) ? sourceOuter.ContainedPart : sourceFrame;
+				Entity b = BasePart.IsContainerResolved(targetOuter.BaseTypeInfo) ? targetOuter.ContainedPart : targetFrame;
+				if (a == Entity.Null || b == Entity.Null) return false;
+				PartAspect partA = PartAspectLookup[a];
+				PartAspect partB = PartAspectLookup[b];
+				int dx = partB.CoordX - partA.CoordX;
+				int dy = partB.CoordY - partA.CoordY;
+				if (dx == 0 && dy == 0) return true;
+				var (x, y) = direction.ToVector();
+				return dx == x && dy == y
+					&& (partA.ExtensionData.ConnectionDirection.Rotate(partA.Rotation) & direction) != 0
+					&& (partB.ExtensionData.ConnectionDirection.Rotate(partB.Rotation) & direction.Reverse()) != 0;
+			}
+
 			public void Execute()
 			{
 				NativeList<Entity> parts = Simulator.Value.Parts;
@@ -402,7 +428,8 @@ namespace Bpsim.Parts.Simulation
 									disjointSet.Union(nativeParallelHashMap[part2], nativeParallelHashMap[entity]);
 									continue;
 								}
-								if (CanConnectTo(part2, in sourceAspect, entity, in targetAspect, direction))
+								if (CanConnectTo(part2, in sourceAspect, entity, in targetAspect, direction)
+									&& AllowsBracketConnection(part2, sourceAspect, entity, targetAspect, direction))
 								{
 									bool rotorConnection = IsMotorWheelRotorSideConnection(in sourceAspect, in targetAspect);
 									float maxImpulse2 = ConnectionStrengthFactor * (sourceAspect.ExtensionData.ConnectionStrength + targetAspect.ExtensionData.ConnectionStrength);
@@ -442,7 +469,8 @@ namespace Bpsim.Parts.Simulation
 							for (int j2 = 0; j2 < 4; j2++)
 							{
 								BitDirection direction2 = BitDirectionExtensions.FromIndex(j2);
-								if (!CanConnectAcrossLayers(in sourceAspect, in targetAspect2, direction2))
+								if (!CanConnectAcrossLayers(in sourceAspect, in targetAspect2, direction2)
+									|| !AllowsBracketConnection(part2, sourceAspect, entity2, targetAspect2, direction2))
 								{
 									continue;
 								}
@@ -473,7 +501,8 @@ namespace Bpsim.Parts.Simulation
 								continue;
 							}
 							PartAspect targetAspect2 = PartAspectLookup[entity2];
-							if (!CanConnectAcrossLayers(in sourceAspect, in targetAspect2, direction2))
+							if (!CanConnectAcrossLayers(in sourceAspect, in targetAspect2, direction2)
+								|| !AllowsBracketConnection(part2, sourceAspect, entity2, targetAspect2, direction2))
 							{
 								continue;
 							}
@@ -591,9 +620,10 @@ namespace Bpsim.Parts.Simulation
 					PartTypeValue typeInfo = entityManager.GetComponentData<PartTypeValue>(part);
 					PartType type = typeInfo.BaseType;
 					bool motorWheelRotor = typeInfo.Type == PartType.MotorWheel && typeInfo.Index == 9000;
-					if (type != PartType.Kicker && type != PartType.Spring && !SuspensionRuntime.IsSuspension(type) && !motorWheelRotor) continue;
+					if (type != PartType.Kicker && type != PartType.Spring && !SuspensionRuntime.IsSuspension(type)
+						&& !motorWheelRotor && !typeInfo.BaseValue.BelongsTo(BasePart.BracketFrame)) continue;
 					mega = false;
-					UnityEngine.Debug.Log("[PartSimulation] 分离器/弹簧/气球/沙袋/铁支架轮需要独立刚体，本次模拟停用巨构合并（不修改设置）。");
+					UnityEngine.Debug.Log("[PartSimulation] 分离器/弹簧/气球/沙袋/铁支架轮/支架框需要独立刚体，本次模拟停用巨构合并（不修改设置）。");
 					break;
 				}
 			}
@@ -682,6 +712,12 @@ namespace Bpsim.Parts.Simulation
 				componentData.SimulationType = SimulationType.HavokPhysics;
 				Debug.Log("[PartSimulation] 当前 Anvil 插件缺少履带碰撞过滤支持，本次使用 Havok。");
 			}
+			// Small track assemblies can spend more time waiting for parallel physics jobs than stepping.
+			if (hasHingePlates && componentData.SimulationType == SimulationType.HavokPhysics
+				&& m_unmanaged.Value.Parts.Length <= 32)
+			{
+				componentData.MultiThreaded = 0;
+			}
 			componentData.Gravity = new float3(simulationSettings.GravityX, simulationSettings.GravityY, 0f);
 			componentData.SolverIterationCount = simulationSettings.SolverIterationCount;
 			entityManager.AddComponentData(entity, componentData);
@@ -695,12 +731,14 @@ namespace Bpsim.Parts.Simulation
 		/// </summary>
 		private void CreateSandboxGround(EntityManager entityManager)
 		{
-			m_groundCollider = PartPhysics.CreateBox(float3.zero, new float3(100000f, 4f, 1f));
+			const float height = 4f;
+			m_groundCollider = PartPhysics.CreateBox(float3.zero, new float3(SandboxMap.GroundWidth, height, 1f),
+				PartPhysics.ConvertMaterial(BpirPhysicsMaterials.Ground));
 			m_ground = entityManager.CreateEntity();
 			entityManager.SetName(m_ground, "SandboxGround");
 			entityManager.AddComponentData(m_ground, new LocalTransform
 			{
-				Position = new float3(0f, -12f, 0f),
+				Position = new float3(0f, SandboxMap.GroundTop - height * 0.5f, 0f),
 				Rotation = quaternion.identity,
 				Scale = 1f
 			});

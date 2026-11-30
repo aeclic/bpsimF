@@ -209,6 +209,10 @@ __pycache__/
 
 # 与本项目无关的静态页面（README 里未声明，误入工作区）
 /peacock-motorcycle.html
+/peacock-tricycle.html
+
+# 出包产物目录：发行版走 GitHub / Gitee Release 附件上传，不进版本库
+/release/
 
 # discovery-ledger skill 的旧副本，与根目录 SKILL.md/references/scripts 逐字节相同
 /archive/

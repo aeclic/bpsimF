@@ -101,6 +101,8 @@ namespace Bpsim.UI
 
 		private Button m_transformMachineButton;
 
+		private Button m_placeOnGroundButton;
+
 		private Button m_gridButton;
 
 		private Button m_undoButton;
@@ -110,6 +112,10 @@ namespace Bpsim.UI
 		private Image m_gridImage;
 
 		private Image m_gridIcon;
+
+		private Image m_placeOnGroundImage;
+
+		private Image m_placeOnGroundIcon;
 
 		/// <summary>三态网格按钮用的两张图标：吸附态是方格，自由放置态是无网格。</summary>
 		private Sprite m_gridSprite;
@@ -190,6 +196,10 @@ namespace Bpsim.UI
 			// 唯一差别就是缩放手柄画不画，所以缩放手柄改成常显、按钮合成一枚。
 			m_transformPartButton = CreateToolButton(template, "BuildTransformPartButton", "部件变换（拖箭头平移、圆环旋转、四角/四边拉伸）", "Icon_FreeTransformPart", ref x, BuildTool.TransformPart);
 			m_transformMachineButton = CreateToolButton(template, "BuildTransformMachineButton", "载具变换（整车平移/旋转/缩放）", "Icon_TransformMachine", ref x, BuildTool.TransformMachine);
+			m_placeOnGroundButton = CreateToolButton(template, "BuildPlaceOnGroundButton", "将载具移到地面", "Icon_PlaceOnGround", ref x, BuildTool.None);
+			m_placeOnGroundImage = m_placeOnGroundButton.GetComponent<Image>();
+			m_placeOnGroundIcon = FindIcon(m_placeOnGroundButton.transform);
+			m_placeOnGroundButton.onClick.AddListener(m_controller.PlaceOnGround);
 			BeginGroup();
 			x = NextGroup(x);
 			// 网格按钮是三态的（吸附+显示 / 吸附+隐藏 / 自由放置）：以前是「网格」「无网格」
@@ -362,91 +372,8 @@ namespace Bpsim.UI
 			{
 				return;
 			}
-			Transform parent = m_root.SubCanvas.transform;
-			GameObject overlay = new GameObject("ClearPartsConfirmation", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-			overlay.transform.SetParent(parent, false);
-			overlay.transform.SetAsLastSibling();
-			RectTransform overlayRect = (RectTransform)overlay.transform;
-			overlayRect.anchorMin = Vector2.zero;
-			overlayRect.anchorMax = Vector2.one;
-			overlayRect.offsetMin = Vector2.zero;
-			overlayRect.offsetMax = Vector2.zero;
-			Image backdrop = overlay.GetComponent<Image>();
-			backdrop.color = UiTheme.Current.Backdrop;
-			backdrop.raycastTarget = true;
-
-			GameObject panel = new GameObject("Panel", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-			panel.transform.SetParent(overlay.transform, false);
-			RectTransform panelRect = (RectTransform)panel.transform;
-			panelRect.anchorMin = new Vector2(0.5f, 0.5f);
-			panelRect.anchorMax = new Vector2(0.5f, 0.5f);
-			panelRect.sizeDelta = new Vector2(460f, 220f);
-			panel.GetComponent<Image>().color = UiTheme.Current.Panel;
-			Font font = FindFont(m_root.ActionBar.TemplateButton.transform);
-			CreateModalText(panel.transform, font, "Title", "确认删除", 28, new Vector2(0f, 62f), new Vector2(400f, 48f));
-			CreateModalText(panel.transform, font, "Message", "确定清除全部部件吗？此操作可通过撤销恢复。", 20, new Vector2(0f, 12f), new Vector2(420f, 40f));
-			CreateModalButton(panel.transform, font, "Cancel", "取消", new Vector2(-100f, -65f), UiTheme.Current.ButtonMuted, delegate { Object.Destroy(overlay); });
-			CreateModalButton(panel.transform, font, "Confirm", "确认", new Vector2(100f, -65f), UiTheme.Current.DangerStrong, delegate
-			{
-				Object.Destroy(overlay);
-				m_controller.ClearAllParts();
-			});
-		}
-
-		private static void CreateModalText(Transform parent, Font font, string name, string value, int fontSize, Vector2 position, Vector2 size)
-		{
-			GameObject textObject = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
-			textObject.transform.SetParent(parent, false);
-			RectTransform rect = (RectTransform)textObject.transform;
-			rect.anchorMin = new Vector2(0.5f, 0.5f);
-			rect.anchorMax = new Vector2(0.5f, 0.5f);
-			rect.anchoredPosition = position;
-			rect.sizeDelta = size;
-			Text text = textObject.GetComponent<Text>();
-			text.text = value;
-			text.font = font;
-			text.fontSize = fontSize;
-			text.alignment = TextAnchor.MiddleCenter;
-			text.color = Color.white;
-			text.raycastTarget = false;
-		}
-
-		private void CreateModalButton(Transform parent, Font font, string name, string label, Vector2 position, Color color, UnityEngine.Events.UnityAction action)
-		{
-			Button button = Object.Instantiate(m_root.ActionBar.TemplateButton, parent, false);
-			button.name = name;
-			button.onClick.RemoveAllListeners();
-			button.transition = Selectable.Transition.None;
-			button.transform.SetAsLastSibling();
-			RectTransform rect = (RectTransform)button.transform;
-			rect.anchorMin = new Vector2(0.5f, 0.5f);
-			rect.anchorMax = new Vector2(0.5f, 0.5f);
-			rect.anchoredPosition = position;
-			rect.sizeDelta = new Vector2(150f, 52f);
-			Image plate = button.GetComponent<Image>();
-			if (plate != null)
-			{
-				plate.sprite = null;
-				plate.type = Image.Type.Simple;
-				plate.color = color;
-			}
-			Transform iconTransform = button.transform.Find("Icon");
-			if (iconTransform != null)
-			{
-				iconTransform.gameObject.SetActive(false);
-			}
-			Transform labelTransform = button.transform.Find("Text");
-			Text text = labelTransform != null ? labelTransform.GetComponent<Text>() : null;
-			if (text != null)
-			{
-				labelTransform.gameObject.SetActive(true);
-				text.text = label;
-				text.font = font;
-				text.fontSize = 20;
-				text.color = Color.white;
-				text.alignment = TextAnchor.MiddleCenter;
-			}
-			button.onClick.AddListener(action);
+			ConfirmationModal.Open(m_root, "ClearPartsConfirmation", "确认删除",
+				"确定清除全部部件吗？此操作可通过撤销恢复。", "确认", m_controller.ClearAllParts);
 		}
 
 		private static void CreateTrashIcon(Transform button)
@@ -877,19 +804,18 @@ namespace Bpsim.UI
 				m_gridIcon.color = ((gridMode == GridModeState.Free) ? new Color(1f, 1f, 1f, 0.85f) : Color.white);
 			}
 			m_hints[(RectTransform)m_gridButton.transform] = GridHint(gridMode);
-			bool canUndo = m_controller.CanUndo;
-			if (m_undoButton != null)
+			RefreshActionButton(m_placeOnGroundButton, m_placeOnGroundImage, m_placeOnGroundIcon, m_controller.CanPlaceOnGround);
+			RefreshActionButton(m_undoButton, m_undoImage, m_undoIcon, m_controller.CanUndo);
+		}
+
+		private void RefreshActionButton(Button button, Image plate, Image icon, bool available)
+		{
+			// 长按提示期间保持不可交互，避免抬起时触发操作。
+			button.interactable = available && m_suppressedButton != button;
+			plate.color = available ? BaseColor : DisabledColor;
+			if (icon != null)
 			{
-				// 长按正在吞点击时不要把它改回可交互，否则抬起时又会被点掉。
-				m_undoButton.interactable = canUndo && m_suppressedButton != m_undoButton;
-			}
-			if (m_undoImage != null)
-			{
-				m_undoImage.color = (canUndo ? BaseColor : DisabledColor);
-			}
-			if (m_undoIcon != null)
-			{
-				m_undoIcon.color = (canUndo ? Color.white : new Color(1f, 1f, 1f, 0.35f));
+				icon.color = available ? Color.white : new Color(1f, 1f, 1f, 0.35f);
 			}
 		}
 

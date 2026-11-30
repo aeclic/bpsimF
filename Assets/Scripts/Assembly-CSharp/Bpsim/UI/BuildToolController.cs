@@ -1,4 +1,5 @@
 using System;
+using Bpsim.Levels;
 using Bpsim.Parts;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -40,12 +41,13 @@ namespace Bpsim.UI
 
 		private int m_startCellY;
 
-		private int m_lastCellX;
+		private PartScene m_dragScene;
 
-		private int m_lastCellY;
+		private PartFreeTransform m_dragStartFree;
 
 		/// <summary>按下瞬间的世界坐标：Move 工具按「指针位移」换算目标格，无网格平移后仍能跟手。</summary>
 		private Vector2 m_dragHoldWorld;
+		private Vector2 m_dragHoldScreen;
 
 		private int m_appliedDeltaX;
 
@@ -57,6 +59,8 @@ namespace Bpsim.UI
 		private bool m_lastGridlessEnabled;
 
 		private bool m_lastCanUndo;
+
+		private bool m_lastCanPlaceOnGround;
 
 		private bool m_lastStateValid;
 
@@ -95,6 +99,8 @@ namespace Bpsim.UI
 		public BuildUndoHistory History => m_history;
 
 		public bool CanUndo => m_history.CanUndo;
+
+		public bool CanPlaceOnGround => CanPlaceSceneOnGround(ActiveScene());
 
 		public bool IsDragging => m_dragging || m_gizmoDragging;
 
@@ -284,6 +290,29 @@ namespace Bpsim.UI
 			NotifyStateChanged();
 		}
 
+		public void PlaceOnGround()
+		{
+			PartScene scene = ActiveScene();
+			if (!CanPlaceSceneOnGround(scene)
+				|| !PartGroundPlacement.TryGetOffset(scene, LevelManager.Instance?.Current?.Colliders, out float offset)
+				|| math.abs(offset) <= PartGroundPlacement.ContactTolerance)
+			{
+				return;
+			}
+
+			CancelDrag(false);
+			CancelGizmo(false);
+			m_history.Record(scene, "将载具移到地面");
+			scene.Unmanaged.TryTranslateAllPartsFree(new float2(0f, offset));
+			NotifyStateChanged();
+		}
+
+		private static bool CanPlaceSceneOnGround(PartScene scene)
+		{
+			return scene != null && !PartManager.Instance.IsSimulating && scene.Unmanaged.Parts.Length > 0
+				&& (scene.State.UseFlatGround || LevelManager.Instance?.Current?.Colliders.Count > 0);
+		}
+
 		public void ToggleGrid()
 		{
 			GridEnabled = !GridEnabled;
@@ -350,12 +379,18 @@ namespace Bpsim.UI
 				return;
 			}
 			SceneScreen.PointerData pointer = sceneScreen.Pointer;
-			if (!pointer.HasValue || !pointer.IsPressed)
+			if (!pointer.HasValue || pointer.IsCanceled)
+			{
+				CancelDrag(true);
+				return;
+			}
+			if (!pointer.IsPressed)
 			{
 				// 松手这一帧才结算：整段手势没移动过 = 原地单击 = 旋转（见 EndDrag）。
 				if (m_dragging)
 				{
-					EndDrag(scene);
+					m_dragMoved |= SceneScreen.ExceedsDragThreshold(m_dragHoldScreen, pointer.Point, pointer.IsTouch);
+					EndDrag(scene, pointer.Point);
 				}
 				else
 				{
@@ -363,17 +398,19 @@ namespace Bpsim.UI
 				}
 				return;
 			}
-			if (!TryGetCell(in pointer, out var x, out var y) || !TryGetWorld(pointer.Point, out Vector2 dragWorld))
+			if (!TryGetWorld(pointer.Point, out Vector2 dragWorld))
 			{
 				return;
 			}
+			Vector2Int cell = Vector2Int.RoundToInt(dragWorld);
 			if (!m_dragging)
 			{
-				BeginDrag(scene, x, y, dragWorld);
+				if (!sceneScreen.PreviousPointer.IsPressed) BeginDrag(scene, cell.x, cell.y, dragWorld, pointer.Point);
 			}
 			else
 			{
-				ContinueDrag(scene, x, y, dragWorld);
+				m_dragMoved |= SceneScreen.ExceedsDragThreshold(m_dragHoldScreen, pointer.Point, pointer.IsTouch);
+				ContinueDrag(scene, cell.x, cell.y, dragWorld);
 			}
 		}
 
@@ -386,6 +423,9 @@ namespace Bpsim.UI
 			PartOperator partOperator = UserInterface.Instance ? UserInterface.Instance.PartOperator : null;
 			bool flag = partOperator != null && !PartManager.Instance.IsSimulating && (partOperator.Mode == PartOperationMode.Place || partOperator.Mode == PartOperationMode.Erase);
 			SceneScreen.PointerData pointer = sceneScreen.Pointer;
+			if (partOperator != null && (UserSettings.Instance?.InteractionSettings?.QuickBuild ?? true)
+				&& (PartManager.Instance.PartDrawer.HasPartPress || pointer.IsSecondaryPressed
+					|| (pointer.IsTouch && partOperator.Mode == PartOperationMode.Place))) flag = false;
 			bool flag2 = pointer.HasValue && pointer.IsPressed && sceneScreen.PreviousPointer.HasValue && sceneScreen.PreviousPointer.IsPressed;
 			if (!flag || !flag2)
 			{
@@ -403,14 +443,16 @@ namespace Bpsim.UI
 		/// <summary>
 		/// 场景在工具栏挂载之后才加载时（「网格 开/关」「撤销」两枚按钮的可读状态依赖场景），
 		/// <see cref="E:Bpsim.UI.BuildToolController.StateChanged" /> 没有事件可等，按钮就会停在初始化时的旧文案。
-		/// 这里每帧比对三个可见量，只在真的变化时广播一次，避免每帧重建 UI。
+		/// 这里每帧比对可见状态，只在真的变化时广播一次，避免每帧重建 UI。
 		/// </summary>
 		private void SyncVisibleState()
 		{
 			bool gridEnabled = GridEnabled;
 			bool gridlessEnabled = GridlessEnabled;
 			bool canUndo = CanUndo;
-			if (m_lastStateValid && gridEnabled == m_lastGridEnabled && gridlessEnabled == m_lastGridlessEnabled && canUndo == m_lastCanUndo)
+			bool canPlaceOnGround = CanPlaceOnGround;
+			if (m_lastStateValid && gridEnabled == m_lastGridEnabled && gridlessEnabled == m_lastGridlessEnabled
+				&& canUndo == m_lastCanUndo && canPlaceOnGround == m_lastCanPlaceOnGround)
 			{
 				return;
 			}
@@ -418,6 +460,7 @@ namespace Bpsim.UI
 			m_lastGridEnabled = gridEnabled;
 			m_lastGridlessEnabled = gridlessEnabled;
 			m_lastCanUndo = canUndo;
+			m_lastCanPlaceOnGround = canPlaceOnGround;
 			NotifyStateChanged();
 		}
 
@@ -434,18 +477,18 @@ namespace Bpsim.UI
 			}
 		}
 
-		private void BeginDrag(PartScene partScene, int cellX, int cellY, Vector2 world)
+		private void BeginDrag(PartScene partScene, int cellX, int cellY, Vector2 world, Vector2 screenPoint)
 		{
 			m_dragging = true;
 			m_recorded = false;
 			m_dragMoved = false;
 			m_wholeScene = (m_tool == BuildTool.MoveAll);
 			m_dragEntity = Entity.Null;
+			m_dragScene = partScene;
 			m_startCellX = cellX;
 			m_startCellY = cellY;
-			m_lastCellX = cellX;
-			m_lastCellY = cellY;
 			m_dragHoldWorld = world;
+			m_dragHoldScreen = screenPoint;
 			m_appliedDeltaX = 0;
 			m_appliedDeltaY = 0;
 			if (m_wholeScene)
@@ -453,32 +496,39 @@ namespace Bpsim.UI
 				return;
 			}
 			// 按视觉位置命中：无网格平移过的部件要点它看起来所在的位置，而不是原来的整数格。
-			if (!partScene.Unmanaged.TryFindPartAtWorld(new float2(world.x, world.y), out Entity pickedPart))
+			if (!partScene.Unmanaged.TryPickPartForDrag(new float2(world.x, world.y), out Entity pickedPart))
 			{
-				m_dragging = false;
+				CancelDrag(false);
 				return;
 			}
 			m_dragEntity = pickedPart;
+			m_dragStartFree = partScene.Unmanaged.GetPartFreeTransform(pickedPart);
 			// 起点格取部件自身坐标：指针可能落在它的自由偏移所覆盖的相邻格上。
 			PartTransform transform = partScene.Unmanaged.EntityManager.GetComponentData<PartTransform>(m_dragEntity);
 			m_startCellX = transform.X;
 			m_startCellY = transform.Y;
-			m_lastCellX = transform.X;
-			m_lastCellY = transform.Y;
 		}
 
 		/// <summary>
 		/// 松手时结算本次按格手势。平移/旋转以前是两枚独立按钮（平移部件 / 旋转部件、
 		/// 整车平移 / 整车旋转），但「拖动 = 平移、原地单击 = 旋转」本来就是快速建造里
-		/// 已有的手感（<see cref="T:Bpsim.Parts.PartDrawer" /> 的短按旋转 / 长按拖动），
-		/// 所以合并成一枚按钮：整段手势没移动过就按旋转处理，否则什么都不做（拖动已经生效）。
+		/// 已有的手感。单件平移在松手时提交，原地单击则旋转。
 		/// </summary>
-		private void EndDrag(PartScene partScene)
+		private void EndDrag(PartScene partScene, Vector2 releasePoint)
 		{
 			bool clicked = m_dragging && !m_dragMoved;
+			bool moved = m_dragging && m_dragMoved;
 			bool wholeScene = m_wholeScene;
 			Entity entity = m_dragEntity;
 			CancelDrag(false);
+			if (moved && !wholeScene && entity != Entity.Null && TryGetWorld(releasePoint, out Vector2 releaseWorld))
+			{
+				var source = new Vector2Int(m_startCellX, m_startCellY);
+				Vector2Int cell = QuickBuildDrag.GetSceneDropCell(source, m_dragHoldWorld, releaseWorld, partScene.GridlessEnabled);
+				PartFreeTransform pose = m_dragStartFree;
+				if (!partScene.GridlessEnabled) pose.Offset = float2.zero;
+				QuickBuildDrag.CommitSceneDrop(partScene, entity, cell, pose, () => Record("平移部件"));
+			}
 			if (!clicked)
 			{
 				return;
@@ -519,34 +569,27 @@ namespace Bpsim.UI
 				}
 				return;
 			}
-			if (m_tool != BuildTool.Move || m_dragEntity == Entity.Null)
+			if (m_tool != BuildTool.Move || m_dragEntity == Entity.Null || !m_dragMoved)
 			{
 				return;
 			}
-			// 目标格由「从按下点开始的指针位移」决定，而不是指针当前所在格：
-			// 无网格平移后的部件可能被按在相邻格上，用指针格会把它的自由偏移吃掉、拖动时跳一下。
-			int targetX = m_startCellX + (int)Math.Round(world.x - m_dragHoldWorld.x);
-			int targetY = m_startCellY + (int)Math.Round(world.y - m_dragHoldWorld.y);
-			if (targetX == m_lastCellX && targetY == m_lastCellY)
+			Vector2 delta = world - m_dragHoldWorld;
+			if (partScene.GridlessEnabled)
 			{
-				return;
+				delta = Vector2Int.RoundToInt(delta);
 			}
-			m_dragMoved = true;
-			if (!m_recorded)
-			{
-				Record("平移部件");
-				m_recorded = true;
-			}
-			if (partScene.Unmanaged.TryMovePartContent(m_lastCellX, m_lastCellY, targetX, targetY))
-			{
-				m_lastCellX = targetX;
-				m_lastCellY = targetY;
-			}
+			PartFreeTransform preview = m_dragStartFree;
+			preview.Offset += new float2(delta.x, delta.y);
+			partScene.Unmanaged.TrySetPartFree(m_dragEntity, preview);
 		}
 
 		/// <summary>结束当前手势；<paramref name="revert" /> 为真时把本次手势已经做的改动回退（取消工具时用）。</summary>
 		private void CancelDrag(bool revert)
 		{
+			if (m_dragScene != null && m_dragEntity != Entity.Null && m_dragMoved)
+			{
+				m_dragScene.Unmanaged.TrySetPartFree(m_dragEntity, m_dragStartFree);
+			}
 			if (m_dragging && revert && m_recorded)
 			{
 				PartScene partScene = ActiveScene();
@@ -560,6 +603,7 @@ namespace Bpsim.UI
 			m_dragMoved = false;
 			m_wholeScene = false;
 			m_dragEntity = Entity.Null;
+			m_dragScene = null;
 			m_appliedDeltaX = 0;
 			m_appliedDeltaY = 0;
 		}
@@ -656,6 +700,11 @@ namespace Bpsim.UI
 				return;
 			}
 			SceneScreen.PointerData pointer = sceneScreen.Pointer;
+			if (!pointer.HasValue || pointer.IsCanceled)
+			{
+				CancelGizmo(true);
+				return;
+			}
 			bool pressed = pointer.HasValue && pointer.IsPressed;
 			if (m_gizmoDragging)
 			{
@@ -999,21 +1048,6 @@ namespace Bpsim.UI
 			}
 			Vector3 vector = sceneCamera.Camera.ScreenToWorldPoint(new Vector3(screenPoint.x, screenPoint.y, 0f));
 			world = new Vector2(vector.x, vector.y);
-			return true;
-		}
-
-		private static bool TryGetCell(in SceneScreen.PointerData pointer, out int x, out int y)
-		{
-			x = 0;
-			y = 0;
-			SceneCamera sceneCamera = SceneCamera.Instance;
-			if (!(sceneCamera != null) || !(sceneCamera.Camera != null))
-			{
-				return false;
-			}
-			Vector3 vector = sceneCamera.Camera.ScreenToWorldPoint(new Vector3(pointer.Point.x, pointer.Point.y, 0f));
-			x = (int)MathF.Round(vector.x);
-			y = (int)MathF.Round(vector.y);
 			return true;
 		}
 

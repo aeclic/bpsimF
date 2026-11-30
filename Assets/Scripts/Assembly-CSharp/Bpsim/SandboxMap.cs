@@ -15,6 +15,9 @@ namespace Bpsim
 	/// </remarks>
 	public static class SandboxMap
 	{
+		internal const float GroundTop = -10f;
+		internal const float GroundWidth = 100000f;
+
 		private const string GroundMaterialResource = "SandboxGround";
 
 		private static bool s_created;
@@ -63,7 +66,7 @@ namespace Bpsim
 
 			GameObject root = new GameObject("SandboxMap");
 			CreateSprite(root.transform, "Ground",
-				new Vector3(0f, -10f, 10f), new Vector2(100000f, 10000f),
+				new Vector3(0f, GroundTop, 10f), new Vector2(GroundWidth, 10000f),
 				material, -1000, new Vector2(0.5f, 1f));
 			s_root = root;
 			s_visible = true;

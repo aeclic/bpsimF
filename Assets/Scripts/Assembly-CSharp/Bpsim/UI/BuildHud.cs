@@ -8,8 +8,7 @@ namespace Bpsim.UI
 {
 	/// <summary>
 	/// 建造界面的常驻抬头（HUD），布局参照 Besiege 的建造界面：
-	/// 左上角一个大号播放键（模拟中原地变成红色停止键），它右边紧挨着一条横向滑条
-	/// （建造时是镜头缩放、模拟时是时间倍速，见 <see cref="T:Bpsim.UI.HudSlider" />）。
+	/// 左上角是播放键（模拟中变为停止键），右侧是建造和运行共用的时间倍率滑条。
 	///
 	/// 它自带一个 Canvas（<see cref="HudSortingOrder" /> = 5），所以
 	/// <see cref="T:Bpsim.UI.UserInterface" /> 在模拟中关掉主画布之后这两个控件仍然在屏幕上 ——
@@ -43,9 +42,9 @@ namespace Bpsim.UI
 
 		/// <summary>
 		/// 整条滑条的指针热区尺寸（细滑槽只有 6 高，热区得留够才拖得动）。
-		/// 横排：[模式图标][百分比][滑槽][缩小图标]，见 <see cref="CreateSlider" />。
+		/// 横排：[时钟图标][百分比][滑槽]，见 <see cref="CreateSlider" />。
 		/// </summary>
-		private const float SliderWidth = 282f;
+		private const float SliderWidth = 254f;
 
 		private const float SliderHeight = 44f;
 
@@ -57,8 +56,8 @@ namespace Bpsim.UI
 
 		private const float SliderTrackThickness = 6f;
 
-		/// <summary>滑槽左端距滑条左边缘多远（让出左边的模式图标与百分比文字）。</summary>
-		private const float SliderTrackOffsetX = 88f;
+		/// <summary>滑槽左端距滑条左边缘多远（让出左边的时钟图标与百分比文字）。</summary>
+		private const float SliderTrackOffsetX = 92f;
 
 		/// <summary>旋钮直径（Besiege 的旋钮在 1080p 下大约 15px）。</summary>
 		private const float SliderKnobSize = 16f;
@@ -222,10 +221,6 @@ namespace Bpsim.UI
 			{
 				ApplyLayout(simulating);
 			}
-			if (m_slider != null)
-			{
-				m_slider.SyncFromCamera();
-			}
 			UpdatePlayAvailability(manager, simulating);
 			UpdateTouchLongPress();
 			UpdateHint();
@@ -234,8 +229,7 @@ namespace Bpsim.UI
 		/// <summary>
 		/// 建造 ⇄ 运行两套摆位。验收探针也直接调它。
 		/// 位置是两套共用的（Besiege 的播放键和滑条在模拟里不会挪窝），
-		/// 只有图标、配色、提示文字和<b>滑条用途</b>随状态切换：
-		/// 建造时滑条缩放镜头，模拟时滑条调时间倍速（Besiege 的时间滑条也是模拟里才生效）。
+		/// 播放键的图标、配色和提示文字随状态切换。
 		/// </summary>
 		internal void ApplyLayout(bool simulating)
 		{
@@ -267,19 +261,10 @@ namespace Bpsim.UI
 				m_sliderRect.sizeDelta = new Vector2(SliderWidth, SliderHeight);
 				m_sliderRect.anchoredPosition = new Vector2(SliderX, SliderY);
 			}
-			if (m_slider != null)
-			{
-				// 切用途：缩放 ⇄ 时间倍速。切回缩放时会把 Time.timeScale 恢复成 1。
-				m_slider.SetMode(simulating ? HudSliderMode.TimeScale : HudSliderMode.Zoom);
-			}
 			if (m_playRect != null)
 			{
 				// 按钮没搬过来时（场景里缺模拟按钮）字典不能拿 null 当键。
 				m_hints[m_playRect] = (simulating ? "停止模拟" : "开始模拟");
-			}
-			if (m_sliderRect != null)
-			{
-				m_hints[m_sliderRect] = (simulating ? "时间倍速" : "镜头缩放");
 			}
 			if (m_hovered != null)
 			{
@@ -396,16 +381,7 @@ namespace Bpsim.UI
 
 		// ------------------------------------------------------------- 抬头滑条
 
-		/// <summary>
-		/// 样式照 Besiege 的时间滑条：一条细灰横线、一颗白色圆旋钮、左边一个用途图标，
-		/// 倍速模式下图标右边还有一行青色百分比。没有填充条、没有底板。
-		///
-		/// 排布从左到右：模式图标 22 → 百分比 56 → 滑槽 160 → 缩小图标 22，
-		/// 整条贴在播放键右边、和播放键同一条水平线上。
-		///
-		/// 同一个控件在两个界面里干两件事（见 <see cref="T:Bpsim.UI.HudSlider" />）：
-		/// 建造 = 镜头缩放，模拟 = 时间倍速。
-		/// </summary>
+		/// <summary>时间滑条由时钟图标、百分比和带圆形旋钮的滑槽组成。</summary>
 		private void CreateSlider()
 		{
 			GameObject gameObject = new GameObject("HudSlider", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
@@ -417,21 +393,17 @@ namespace Bpsim.UI
 			// 透明底板只用来接指针：整条滑条（含左边的图标和文字）都能拖。
 			Image hit = gameObject.GetComponent<Image>();
 			hit.color = new Color(0f, 0f, 0f, 0f);
-			RectTransform modeIconRect = CreateImage("ModeIcon", m_sliderRect, LoadIcon("Icon_ZoomIn"), CapColor, new Vector2(22f, 22f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(2f, 0f));
-			Image modeIcon = modeIconRect.GetComponent<Image>();
-			modeIcon.preserveAspect = true;
+			RectTransform clock = CreateImage("ModeIcon", m_sliderRect, LoadIcon("Icon_Clock"), CapColor, new Vector2(22f, 22f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(2f, 0f));
+			clock.GetComponent<Image>().preserveAspect = true;
 			Text label = CreateSliderLabel(m_sliderRect);
 			RectTransform track = CreateImage("Track", m_sliderRect, null, TrackColor, new Vector2(SliderTrackLength, SliderTrackThickness), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(SliderTrackOffsetX, 0f));
 			RectTransform knob = CreateImage("Knob", track, LoadIcon("Icon_Knob"), KnobColor, new Vector2(SliderKnobSize, SliderKnobSize), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero);
-			RectTransform tail = CreateImage("ZoomOut", m_sliderRect, LoadIcon("Icon_ZoomOut"), CapColor, new Vector2(22f, 22f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-2f, 0f));
-			Image tailIcon = tail.GetComponent<Image>();
-			tailIcon.preserveAspect = true;
 			m_slider = gameObject.AddComponent<HudSlider>();
-			m_slider.Initialize(track, knob, label, modeIcon, tailIcon, LoadIcon("Icon_ZoomIn"), LoadIcon("Icon_ZoomOut"), LoadIcon("Icon_Clock"));
-			m_hints[SliderKey] = "镜头缩放";
+			m_slider.Initialize(track, knob, label);
+			m_hints[m_sliderRect] = "时间倍速";
 		}
 
-		/// <summary>倍速百分比（Besiege 的「72%」）。填在模式图标与滑槽之间；缩放模式隐藏。</summary>
+		/// <summary>显示时钟图标与滑槽之间的倍率百分比。</summary>
 		private Text CreateSliderLabel(Transform parent)
 		{
 			GameObject textObject = new GameObject("Value", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
@@ -440,16 +412,14 @@ namespace Bpsim.UI
 			rect.anchorMin = new Vector2(0f, 0.5f);
 			rect.anchorMax = new Vector2(0f, 0.5f);
 			rect.pivot = new Vector2(0f, 0.5f);
-			rect.sizeDelta = new Vector2(56f, 22f);
-			rect.anchoredPosition = new Vector2(26f, 0f);
+			rect.sizeDelta = new Vector2(44f, 22f);
+			rect.anchoredPosition = new Vector2(36f, 0f);
 			Text text = textObject.GetComponent<Text>();
-			text.text = "100%";
 			text.color = AccentColor;
 			text.fontSize = 16;
 			text.alignment = TextAnchor.MiddleLeft;
 			text.horizontalOverflow = HorizontalWrapMode.Overflow;
 			text.raycastTarget = false;
-			text.enabled = false;
 			Font font = HudFont();
 			if (font != null)
 			{
@@ -459,14 +429,6 @@ namespace Bpsim.UI
 		}
 
 		// ------------------------------------------------------------- 提示
-
-		/// <summary>
-		/// 提示条的键。用控件本身当键会因为 <c>RectTransform</c> 的 <c>GetHashCode</c> 依赖
-		/// 实例而需要持有引用；播放键和滑条都是我们自己建的，直接按字段取即可。
-		/// </summary>
-		private RectTransform PlayKey => m_playRect;
-
-		private RectTransform SliderKey => m_sliderRect;
 
 		private void CreateHint()
 		{

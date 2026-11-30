@@ -5,16 +5,18 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.EnhancedTouch;
-using UnityEngine.InputSystem.Utilities;
+using UnityEngine.InputSystem.UI;
+using Touch = UnityEngine.InputSystem.EnhancedTouch.Touch;
+using TouchPhase = UnityEngine.InputSystem.TouchPhase;
 
 namespace Bpsim.UI
 {
 	[DefaultExecutionOrder(-100)]
-	internal class SceneScreen : MonoBehaviour, IPointerClickHandler, IBeginDragHandler, IEndDragHandler, IEventSystemHandler
+	internal class SceneScreen : MonoBehaviour, IPointerClickHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
 	{
 		private PartScene m_dragScene;
 		private Entity m_dragPart;
-		private bool m_sceneDrag;
+		private int? m_dragPointerId;
 		public readonly struct PointerData
 		{
 			public readonly bool HasValue;
@@ -24,6 +26,8 @@ namespace Bpsim.UI
 			public readonly bool IsSecondaryPressed;
 
 			public readonly bool IsMiddlePressed;
+			public readonly bool IsTouch;
+			public readonly bool IsCanceled;
 
 			public readonly Vector2 Point;
 
@@ -40,12 +44,15 @@ namespace Bpsim.UI
 			{
 			}
 
-			public PointerData(bool pressed, bool secondaryPressed, bool middlePressed, Vector2 point, Vector2 delta, float scroll, float time)
+			public PointerData(bool pressed, bool secondaryPressed, bool middlePressed, Vector2 point, Vector2 delta, float scroll, float time,
+				bool isTouch = false, bool isCanceled = false)
 			{
 				HasValue = true;
 				IsPressed = pressed;
 				IsSecondaryPressed = secondaryPressed;
 				IsMiddlePressed = middlePressed;
+				IsTouch = isTouch;
+				IsCanceled = isCanceled;
 				Point = point;
 				Delta = delta;
 				Scroll = scroll;
@@ -65,10 +72,19 @@ namespace Bpsim.UI
 		private bool m_leftBlocked, m_rightBlocked, m_middleBlocked;
 		private int m_touchId = -1;
 		private bool m_touchBlocked;
+		private bool m_multiTouch;
+		private int m_pinchTouchId = -1;
+		private float m_pinchDistance;
 
 		internal static bool CaptureBlocked(bool pressed, bool wasPressed, bool blocked, bool overScene)
 		{
 			return pressed && (wasPressed ? blocked : !overScene);
+		}
+
+		internal static bool ExceedsDragThreshold(Vector2 start, Vector2 point, bool touch)
+		{
+			float threshold = (touch ? 12f : 8f) * Mathf.Max(0.5f, Screen.height / 1080f);
+			return (point - start).sqrMagnitude >= threshold * threshold;
 		}
 
 		private bool IsOverScene(Vector2 point)
@@ -91,7 +107,9 @@ namespace Bpsim.UI
 			m_pointer = m_previousPointer = PointerData.Empty;
 			m_leftHeld = m_rightHeld = m_middleHeld = false;
 			m_touchId = -1;
-			m_sceneDrag = false;
+			m_pinchTouchId = -1;
+			m_multiTouch = false;
+			m_dragPointerId = null;
 			m_dragScene = null;
 			m_dragPart = Entity.Null;
 		}
@@ -135,31 +153,44 @@ namespace Bpsim.UI
 			if (Touchscreen.current != null)
 			{
 				EnsureEnhancedTouch();
-				ReadOnlyArray<UnityEngine.InputSystem.EnhancedTouch.Touch> activeTouches = UnityEngine.InputSystem.EnhancedTouch.Touch.activeTouches;
+				var activeTouches = Touch.activeTouches;
 				if (activeTouches.Count == 0)
 				{
 					m_touchId = -1;
+					m_pinchTouchId = -1;
+					m_multiTouch = false;
 				}
 				else
 				{
-					UnityEngine.InputSystem.EnhancedTouch.Touch touch = activeTouches[0];
+					Touch touch = activeTouches[0];
 					if (m_touchId != touch.touchId)
 					{
 						m_touchId = touch.touchId;
-						m_touchBlocked = touch.phase != UnityEngine.InputSystem.TouchPhase.Began || !IsOverScene(touch.startScreenPosition);
+						m_touchBlocked = touch.phase != TouchPhase.Began || !IsOverScene(touch.startScreenPosition);
+						m_pinchTouchId = -1;
 					}
-					if (m_touchBlocked || !IsOverScene(touch.screenPosition)) return PointerData.Empty;
+					m_touchBlocked |= !IsOverScene(touch.screenPosition);
+					m_multiTouch |= activeTouches.Count >= 2;
 					float scroll = 0f;
-					if (activeTouches.Count >= 2)
+					if (activeTouches.Count == 2 && !m_touchBlocked && touch.inProgress)
 					{
-						UnityEngine.InputSystem.EnhancedTouch.Touch touch2 = activeTouches[1];
-						if (!IsOverScene(touch2.startScreenPosition)) { m_touchBlocked = true; return PointerData.Empty; }
-						Vector2 vector = touch.screenPosition - touch2.screenPosition;
-						Vector2 vector2 = vector - (touch.delta - touch2.delta);
-						scroll = Math.Clamp(10f * (vector.magnitude / (vector2.magnitude + 1f) - 1f), -1f, 1f);
+						Touch second = activeTouches[1];
+						if (second.inProgress && IsOverScene(second.startScreenPosition) && IsOverScene(second.screenPosition))
+						{
+							float distance = Vector2.Distance(touch.screenPosition, second.screenPosition);
+							if (m_pinchTouchId == second.touchId)
+							{
+								scroll = Mathf.Clamp(10f * (distance - m_pinchDistance) / Mathf.Max(1f, m_pinchDistance), -1f, 1f);
+							}
+							m_pinchTouchId = second.touchId;
+							m_pinchDistance = distance;
+						}
+						else m_pinchTouchId = -1;
 					}
-					bool pressed = activeTouches.Count == 1 && touch.phase != UnityEngine.InputSystem.TouchPhase.Ended && touch.phase != UnityEngine.InputSystem.TouchPhase.Canceled;
-					return new PointerData(pressed, touch.screenPosition, touch.delta, scroll, (float)touch.time);
+					else m_pinchTouchId = -1;
+					bool canceled = m_touchBlocked || m_multiTouch || touch.phase == TouchPhase.Canceled;
+					return new PointerData(!canceled && touch.inProgress, false, false, touch.screenPosition, touch.delta, scroll, (float)touch.time,
+						isTouch: true, isCanceled: canceled);
 				}
 			}
 			if (Mouse.current != null)
@@ -175,6 +206,7 @@ namespace Bpsim.UI
 				m_middleHeld = current.middleButton.isPressed;
 				if (!overScene)
 				{
+					m_leftBlocked |= m_leftHeld;
 					return PointerData.Empty;
 				}
 				Vector2 delta = current.delta.ReadValue();
@@ -186,7 +218,7 @@ namespace Bpsim.UI
 
 		public void OnPointerClick(PointerEventData eventData)
 		{
-			if (eventData.button != PointerEventData.InputButton.Left || eventData.dragging || QuickBuildDrag.IsMagnifierPreviewing()) return;
+			if (eventData.button != PointerEventData.InputButton.Left || eventData.dragging || IsInterruptedTouch(eventData) || QuickBuildDrag.IsMagnifierPreviewing()) return;
 			float radius = 12f * Mathf.Max(.5f, Screen.height / 1080f);
 			if ((eventData.position - m_clickPoint).sqrMagnitude > radius * radius) m_counter = new ClickCounter(.3f);
 			m_clickPoint = eventData.position;
@@ -200,33 +232,48 @@ namespace Bpsim.UI
 
 		public void OnBeginDrag(PointerEventData eventData)
 		{
-			m_sceneDrag = false;
-			m_dragScene = null;
-			m_dragPart = Entity.Null;
-			if (eventData.button != PointerEventData.InputButton.Left || !QuickBuildDrag.CanStartScene() || !QuickBuildDrag.IsScenePoint(eventData.position))
+			UserInterface ui = UserInterface.Instance;
+			if (m_dragPointerId.HasValue || eventData.button != PointerEventData.InputButton.Left || IsInterruptedTouch(eventData)
+				|| !QuickBuildDrag.CanStartScene() || ui == null || ui.BuildTool.CurrentTool != BuildTool.None
+				|| ui.PartOperator.Mode == PartOperationMode.Select || ui.PartOperator.Mode == PartOperationMode.Erase)
 			{
 				return;
 			}
 			PartManager manager = PartManager.Instance;
 			PartScene scene = manager.ActiveScene;
-			Vector3 world = SceneCamera.Instance.Camera.ScreenToWorldPoint(eventData.position);
-			if (scene.Unmanaged.TryFindPartAtWorld(new Unity.Mathematics.float2(world.x, world.y), out Entity part))
+			Vector3 world = SceneCamera.Instance.Camera.ScreenToWorldPoint(eventData.pressPosition);
+			if (scene.Unmanaged.TryPickPartForDrag(new Unity.Mathematics.float2(world.x, world.y), out Entity part))
 			{
 				m_dragScene = scene;
 				m_dragPart = part;
-				m_sceneDrag = true;
+				m_dragPointerId = eventData.pointerId;
 			}
 		}
 
+		public void OnDrag(PointerEventData eventData) { }
+
 		public void OnEndDrag(PointerEventData eventData)
 		{
-			if (m_sceneDrag && QuickBuildDrag.IsPalettePoint(eventData.position))
+			if (m_dragPointerId != eventData.pointerId) return;
+			if (!IsInterruptedTouch(eventData, allowOutside: true) && QuickBuildDrag.CanStartScene() && PartManager.Instance.ActiveScene == m_dragScene
+				&& UserInterface.Instance.BuildTool.CurrentTool == BuildTool.None && QuickBuildDrag.IsPalettePoint(eventData.position))
 			{
 				QuickBuildDrag.RemoveScenePart(m_dragScene, m_dragPart);
 			}
-			m_sceneDrag = false;
+			m_dragPointerId = null;
 			m_dragScene = null;
 			m_dragPart = Entity.Null;
+		}
+
+		internal bool IsInterruptedTouch(PointerEventData eventData, bool allowOutside = false)
+		{
+			if (!(eventData is ExtendedPointerEventData input) || input.pointerType != UIPointerType.Touch) return false;
+			if (m_multiTouch || Touch.activeTouches.Count > 1 || (!allowOutside && m_pointer.IsCanceled)) return true;
+			foreach (Touch touch in Touch.activeTouches)
+			{
+				if (touch.touchId == input.touchId && touch.phase == TouchPhase.Canceled) return true;
+			}
+			return false;
 		}
 	}
 }

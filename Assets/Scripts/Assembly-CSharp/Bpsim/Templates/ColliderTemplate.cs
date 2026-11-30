@@ -146,6 +146,13 @@ namespace Bpsim.Templates
 
 		private void ApplyMaterial(Collider collider)
 		{
+			PhysicMaterial shared = BpirPhysicsMaterials.Find(this);
+			if (shared != null)
+			{
+				collider.sharedMaterial = shared;
+				return;
+			}
+
 			collider.material.bounciness = Bounciness;
 			collider.material.dynamicFriction = DynamicFriction;
 			collider.material.staticFriction = StaticFriction;

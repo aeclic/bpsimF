@@ -103,19 +103,22 @@ namespace Bpsim.Parts
 			});
 		}
 
-		private static void BuildCompoundCollider(Context context, Entity entity)
+		private static unsafe void BuildCompoundCollider(Context context, Entity entity)
 		{
 			bool wheel = context.EntityManager.HasComponent<Wheel>(entity);
 			DynamicBuffer<Entity> dynamicBuffer = context.EntityManager.GetBuffer<LinkedEntityGroup>(entity).Reinterpret<Entity>();
 			NativeList<CompoundCollider.ColliderBlobInstance> nativeList = new NativeList<CompoundCollider.ColliderBlobInstance>(4, Allocator.TempJob);
 			try
 			{
+				if (wheel && context.EntityManager.HasComponent<PhysicsCollider>(entity))
+					EnableTreadContacts(context.EntityManager.GetComponentData<PhysicsCollider>(entity));
 				for (int i = 1; i < dynamicBuffer.Length; i++)
 				{
 					Entity entity2 = dynamicBuffer[i];
 					if (context.EntityManager.HasComponent<PhysicsCollider>(entity2))
 					{
 						PhysicsCollider componentData = context.EntityManager.GetComponentData<PhysicsCollider>(entity2);
+						if (wheel) EnableTreadContacts(componentData);
 						CompoundCollider.ColliderBlobInstance value = new CompoundCollider.ColliderBlobInstance
 						{
 						CompoundFromChild = wheel ? WheelColliderFrame(context.EntityManager, entity2, entity) : RigidTransform.identity,
@@ -157,6 +160,13 @@ namespace Bpsim.Parts
 			{
 				((IDisposable)nativeList/*cast due to .constrained prefix*/).Dispose();
 			}
+		}
+
+		private static unsafe void EnableTreadContacts(PhysicsCollider collider)
+		{
+			// The spheres are the treads. Support boxes keep their normal response.
+			if (collider.Value.IsCreated && collider.Value.Value.Type == ColliderType.Sphere)
+				((Unity.Physics.Collider*)collider.Value.GetUnsafePtr())->SetCollisionResponse(CollisionResponsePolicy.CollideRaiseCollisionEvents);
 		}
 
 		/// <summary>Wheel support/tread colliders are authored in child-local space, not part-root space.</summary>

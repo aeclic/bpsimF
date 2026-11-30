@@ -525,34 +525,55 @@ namespace Bpsim.UI
 		/// scene, so the next launch can put it back. A blank path asks for an empty scene
 		/// and forgets the recorded one, exactly like the dialog's blank input.
 		/// </summary>
+		/// <remarks>
+		/// A loaded blueprint always lands on the super-flat ground: the player asked for
+		/// 「加载存档」, so the result has to be a fresh buildable scene they can drop the
+		/// contraption onto — not a scene floating in a void with whatever level terrain
+		/// happened to be active. The blank path below produces the same kind of scene, which
+		/// is why both branches call <c>LoadEmptyScene/LoadScene(..., flatGround: true)</c>.
+		/// </remarks>
 		internal static void LoadFromPath(string path, SchematicsFormat format)
 		{
-			if (string.IsNullOrEmpty(path))
-			{
-				// 「加载空场景」= taffy 式超平坦：白底 + 无限灰地面 + 运动学物理地面。
-				PartManager.Instance.LoadEmptyScene("Empty", flatGround: true);
-				LevelSession.ClearScene();
-				return;
-			}
-			string fileNameWithoutExtension = Path.GetFileNameWithoutExtension(path);
-			SchematicsFormat used;
+			PartManager manager = PartManager.Instance;
+			PartScene created = null;
+			Action<PartScene> handler = scene => created = scene;
+			SchematicsFormat used = format;
+			manager.SceneLoaded += handler;
 			try
 			{
-				used = LoadFromFile(path, fileNameWithoutExtension, format);
+				if (string.IsNullOrEmpty(path))
+				{
+					// 「加载空场景」= taffy 式超平坦：白底 + 无限灰地面 + 运动学物理地面。
+					manager.LoadEmptyScene("Empty", flatGround: true);
+					LevelSession.ClearScene();
+					return;
+				}
+				string fileNameWithoutExtension = Path.GetFileNameWithoutExtension(path);
+				try
+				{
+					used = LoadFromFile(path, fileNameWithoutExtension, format, flatGround: true);
+				}
+				catch (Exception) when (format != SchematicsFormat.Auto)
+				{
+					// 显式格式读不动时再按内容嗅探重试一次：存档文件通常没有扩展名，
+					// 用户选错格式是常态，重试比直接把 FormatException 弹给玩家有用。
+					used = LoadFromFile(path, fileNameWithoutExtension, SchematicsFormat.Auto, flatGround: true);
+				}
 			}
-			catch (Exception) when (format != SchematicsFormat.Auto)
+			finally
 			{
-				// 显式格式读不动时再按内容嗅探重试一次：存档文件通常没有扩展名，
-				// 用户选错格式是常态，重试比直接把 FormatException 弹给玩家有用。
-				used = LoadFromFile(path, fileNameWithoutExtension, SchematicsFormat.Auto);
+				manager.SceneLoaded -= handler;
+				// PartManager 只登记场景并抛 SceneLoaded，不会替你切换；不在这里选中，
+				// 刚读进来的蓝图就一直是非活动场景，玩家看到的还是旧场景。
+				if (created != null) manager.SelectScene(created.SceneID);
 			}
 			LevelSession.RecordScene(path, used);
 		}
 
-		private static SchematicsFormat LoadFromFile(string path, string name, SchematicsFormat format)
+		private static SchematicsFormat LoadFromFile(string path, string name, SchematicsFormat format, bool flatGround)
 		{
 			using Stream stream = FileAPI.ReadFileAsStream(path);
-			return PartManager.Instance.LoadScene(stream, name, format);
+			return PartManager.Instance.LoadScene(stream, name, format, flatGround);
 		}
 
 		private void Save(string path, SchematicsFormat format)

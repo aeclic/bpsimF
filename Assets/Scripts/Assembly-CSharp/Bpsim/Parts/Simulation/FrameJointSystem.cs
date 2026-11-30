@@ -148,7 +148,7 @@ namespace Bpsim.Parts.Simulation
 							{
 								nativeHeap2.Push(new ComparableTuple<float, int>(0f - num4, n));
 							}
-							else if (num4 < 0f - nativeHeap.Peek().Item1)
+							else if (num4 < 0f - nativeHeap2.Peek().Item1)
 							{
 								nativeHeap2.PopAndPush(new ComparableTuple<float, int>(0f - num4, n));
 							}

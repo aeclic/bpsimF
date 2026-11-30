@@ -4,6 +4,7 @@ using Unity.Mathematics;
 using Unity.Physics;
 using Unity.Physics.GraphicsIntegration;
 using Unity.Transforms;
+using BpirPhysicsMaterials = Bpsim.Templates.BpirPhysicsMaterials;
 
 namespace Bpsim.Parts.Simulation
 {
@@ -57,12 +58,7 @@ namespace Bpsim.Parts.Simulation
 		/// <summary>Create a leaf collider with its authored material, before compound construction.</summary>
 		public static BlobAssetReference<Collider> CreateCollider(UnityEngine.Collider source, bool hingeHalf = false)
 		{
-			Material material = ConvertMaterial(source.sharedMaterial);
-			if (hingeHalf)
-			{
-				material.Friction = HingePlate.Friction;
-				material.FrictionCombinePolicy = Material.CombinePolicy.ArithmeticMean;
-			}
+			Material material = ConvertMaterial(hingeHalf ? BpirPhysicsMaterials.HingePlate : source.sharedMaterial);
 			if (source is UnityEngine.BoxCollider box)
 			{
 				return CreateBox(box.center, box.size, material);
@@ -138,6 +134,18 @@ namespace Bpsim.Parts.Simulation
 				return default(BlobAssetReference<Collider>);
 			}
 			return CreateScaled((Collider*)source.GetUnsafePtr(), scale);
+		}
+
+		internal static BlobAssetReference<Collider> CreateScaledPart(EntityManager manager, Entity part,
+			BlobAssetReference<Collider> source, float2 scale)
+		{
+			if (FrameShapeSystem.FeatureEnabled && manager.HasComponent<FrameShape>(part)
+				&& manager.GetComponentData<FrameShape>(part).Value != 0)
+			{
+				return FrameShapeSystem.BuildHull(manager.GetComponentData<FrameShape>(part).Value,
+					manager.GetComponentData<FrameShapeOriginalCollider>(part).Value, scale);
+			}
+			return CreateScaled(source, scale);
 		}
 
 		private static unsafe BlobAssetReference<Collider> CreateScaled(Collider* source, float2 scale)
