@@ -276,6 +276,7 @@ CC0 只覆盖作者自己创作的部分，**不改变**仓库内第三方内容
 | 内容 | 位置 | 权利 / 许可 |
 |------|------|------------|
 | Bad Piggies 名称、关卡、美术、音频 | 关卡数据（未入库） | © Rovio Entertainment；本项目为非官方粉丝作品 |
+| Besiege 美术 | UGUI部分，用户操作界面 | © Spiderling Studios；本项目为非官方粉丝作品 |
 | Havok Physics | `Assets/Plugins/Havok.Physics.dll`、`x86_64/HavokNative.dll`、Android `.so` | Havok / Microsoft 专有；此处仅作技术研究 |
 | Vuplex WebView | `Assets/Vuplex/` | 商业授权 |
 | Unity 包、DOTS、URP、TextMeshPro | `Packages/`、`Assets/Plugins/` | Unity Companion License（另有若干 MIT 依赖） |
