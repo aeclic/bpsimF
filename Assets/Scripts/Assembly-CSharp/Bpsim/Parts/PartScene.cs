@@ -13,6 +13,9 @@ namespace Bpsim.Parts
 		[SerializeField]
 		private GameObject m_largeGrid;
 
+		private SpriteRenderer m_gridRenderer;
+		private Vector2 m_gridSize;
+
 		private bool m_gridEnabled;
 
 		/// <summary>
@@ -140,6 +143,8 @@ namespace Bpsim.Parts
 		private void Awake()
 		{
 			m_gridEnabled = true;
+			m_gridRenderer = m_grid.GetComponent<SpriteRenderer>();
+			m_gridSize = m_gridRenderer.size;
 		}
 
 		private void Update()
@@ -148,8 +153,20 @@ namespace Bpsim.Parts
 
 		private void LateUpdate()
 		{
-			Vector3 position = SceneCamera.Instance.transform.position;
-			m_grid.transform.position = new Vector3(Round(position.x, 24.5f, 50f), Round(position.y, 24.5f, 50f), m_grid.transform.position.z);
+			SceneCamera sceneCamera = SceneCamera.Instance;
+			Vector3 position = sceneCamera.transform.position;
+			if (m_state.UseFlatGround && GridVisible && sceneCamera.Camera.orthographicSize < 50f)
+			{
+				float height = 2f * sceneCamera.Camera.orthographicSize;
+				Vector2 size = new Vector2(GridCoverage(height * sceneCamera.Camera.aspect), GridCoverage(height));
+				if (m_gridRenderer.size != size) m_gridRenderer.size = size;
+				m_grid.transform.position = new Vector3(Mathf.Round(position.x), Mathf.Round(position.y), m_grid.transform.position.z);
+			}
+			else
+			{
+				if (m_gridRenderer.size != m_gridSize) m_gridRenderer.size = m_gridSize;
+				m_grid.transform.position = new Vector3(Round(position.x, 24.5f, 50f), Round(position.y, 24.5f, 50f), m_grid.transform.position.z);
+			}
 			m_largeGrid.transform.position = new Vector3(Round(position.x, -0.5f, 50f), Round(position.y, -0.5f, 50f), m_largeGrid.transform.position.z);
 			SetGridEnabled();
 			Transform transform = base.transform.Find("Selection");
@@ -177,8 +194,11 @@ namespace Bpsim.Parts
 			bool gridVisible = GridVisible;
 			float orthographicSize = SceneCamera.Instance.Camera.orthographicSize;
 			m_grid.SetActive(gridVisible && orthographicSize < 50f);
-			m_largeGrid.SetActive(gridVisible);
+			m_largeGrid.SetActive(gridVisible && (!m_state.UseFlatGround || orthographicSize >= 50f));
 		}
+
+		// Odd dimensions put the centre of each tile at an integer coordinate.
+		private static float GridCoverage(float span) => 2f * Mathf.Ceil(span * 0.5f) + 3f;
 
 		private static float Round(float value, float offset, float scale)
 		{

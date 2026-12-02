@@ -40,6 +40,9 @@ namespace Bpsim.Parts
 			xmlAttributeOverrides.Add(typeof(Schematics.Unit), "DrawLayer", CreateMemberAttributes("drawLayer"));
 			xmlAttributeOverrides.Add(typeof(Schematics.Unit), "RemoteLink", CreateMemberAttributes("remoteLink"));
 			xmlAttributeOverrides.Add(typeof(Schematics.Unit), "RemoteCells", CreateMemberAttributes("remoteCells"));
+			xmlAttributeOverrides.Add(typeof(Schematics.Unit), "HasJetSettings", CreateMemberAttributes("hasJetSettings"));
+			xmlAttributeOverrides.Add(typeof(Schematics.Unit), "JetForce", CreateMemberAttributes("jetForce"));
+			xmlAttributeOverrides.Add(typeof(Schematics.Unit), "JetAngle", CreateMemberAttributes("jetAngle"));
 			return xmlAttributeOverrides;
 			static XmlAttributes CreateMemberAttributes(string name)
 			{

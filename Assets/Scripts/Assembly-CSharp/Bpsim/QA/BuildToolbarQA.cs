@@ -511,13 +511,16 @@ namespace Bpsim.QA
 			}
 
 			bool flatGround = scene.State.UseFlatGround;
+			bool gridless = scene.GridlessEnabled;
 			scene.State.UseFlatGround = true;
+			scene.GridlessEnabled = true;
 			Check("ground button disabled for empty scene", !button.interactable);
 			Entity first = PlaceFrame(scene, manager, 0, 0);
 			Entity second = PlaceFrame(scene, manager, 4, 3);
 			if (first == Entity.Null || second == Entity.Null)
 			{
 				scene.State.UseFlatGround = flatGround;
+				scene.GridlessEnabled = gridless;
 				Check("ground test parts placed", false);
 				yield break;
 			}
@@ -568,12 +571,45 @@ namespace Bpsim.QA
 			Check("ground cast stops at a sloped surface", hasContact && drop < -4f && atContact
 				&& math.abs(remaining) <= PartGroundPlacement.ContactTolerance, "drop=" + drop + " remaining=" + remaining);
 			scene.Unmanaged.ClearParts();
+
+			scene.State.UseFlatGround = true;
+			scene.GridlessEnabled = false;
+			Entity frame = PlaceFrame(scene, manager, 0, 0);
+			Entity pig = PlacePart(scene, manager, new PartTypeInfo(PartType.Pig, 0), 4, 3);
+			scene.Unmanaged.TryMovePartFree(frame, new float2(0, 0.25f));
+			scene.Unmanaged.TryMovePartFree(pig, new float2(0.25f, 0.125f));
+			PartGroundPlacement.TryGetOffset(scene, null, out float exact);
+			int rows = (int)math.ceil(exact);
+			yield return null;
+			float zoom = SceneCamera.Instance.TargetSize;
+			button.onClick.Invoke();
+			var landedFrame = em.GetComponentData<PartTransform>(frame);
+			var landedPig = em.GetComponentData<PartTransform>(pig);
+			bool movedRows = rows < 0 && landedFrame.Y == rows && landedPig.Y == 3 + rows
+				&& scene.Unmanaged.FindPartAt(0, rows, out var newFrame) && newFrame == frame
+				&& !scene.Unmanaged.FindPartAt(0, 0, out _)
+				&& math.all(scene.Unmanaged.GetPartFreeTransform(frame).Offset == new float2(0, 0.25f));
+			PartGroundPlacement.TryGetOffset(scene, null, out float snapped);
+			Check("grid landing moves occupancy to the first clear whole row", movedRows && snapped <= 0f && snapped > -1f,
+				"rows=" + rows + " remaining=" + snapped);
+			Vector2 expectedCamera = new Vector2(4.25f, 3.125f + rows);
+			Check("landing centres the camera once on the translated pig", Vector2.Distance(SceneCamera.Instance.TargetPoint, expectedCamera) < 0.0001f
+				&& SceneCamera.Instance.TargetSize == zoom, "camera=" + SceneCamera.Instance.TargetPoint);
+			button.onClick.Invoke();
+			Check("a second grid landing creates no undo entry", controller.History.Count == 1);
+			controller.Undo();
+			Check("grid landing undo restores original occupancy", scene.Unmanaged.FindPartAt(0, 0, out _)
+				&& scene.Unmanaged.FindPartAt(4, 3, out _));
+			scene.Unmanaged.ClearParts();
 			scene.State.UseFlatGround = flatGround;
+			scene.GridlessEnabled = gridless;
 		}
 
 		private static Entity PlaceFrame(PartScene scene, PartManager manager, int x, int y)
+			=> PlacePart(scene, manager, new PartTypeInfo(PartType.MetalFrame, 0), x, y);
+
+		private static Entity PlacePart(PartScene scene, PartManager manager, PartTypeInfo info, int x, int y)
 		{
-			PartTypeInfo info = new PartTypeInfo(PartType.MetalFrame, 0);
 			Entity prefab = manager.EntitySpawner.FindPrefab(info);
 			if (prefab == Entity.Null)
 			{

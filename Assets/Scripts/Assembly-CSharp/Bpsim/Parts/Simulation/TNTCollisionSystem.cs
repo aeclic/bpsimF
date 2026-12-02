@@ -98,7 +98,7 @@ namespace Bpsim.Parts.Simulation
 	[UpdateInGroup(typeof(PartSimulationSystemGroup))]
 	internal partial class TNTCollisionSystem : SystemBase
 	{
-		private struct Hit { public Entity Part; public float Speed; }
+		private struct Hit { public Entity Part; public Entity Other; public float Speed; }
 		private struct Contacts : ICollisionEventsJob
 		{
 			[ReadOnly] public NativeParallelHashMap<Entity, float3> Velocities;
@@ -113,8 +113,8 @@ namespace Bpsim.Parts.Simulation
 				// Mega child velocities are mirrors; collision speed belongs to the actual physics bodies.
 				Velocities.TryGetValue(e.EntityA, out float3 va); Velocities.TryGetValue(e.EntityB, out float3 vb);
 				float speed = math.length(va - vb);
-				if (Charges.Contains(a)) Hits.Add(new Hit { Part = a, Speed = speed });
-				if (Charges.Contains(b)) Hits.Add(new Hit { Part = b, Speed = speed });
+				if (Charges.Contains(a)) Hits.Add(new Hit { Part = a, Other = e.EntityB, Speed = speed });
+				if (Charges.Contains(b)) Hits.Add(new Hit { Part = b, Other = e.EntityA, Speed = speed });
 			}
 			private Entity Resolve(Entity body, ColliderKey key)
 			{
@@ -142,8 +142,8 @@ namespace Bpsim.Parts.Simulation
 					snapshots.Velocities.TryGetValue(e.EntityA, out float3 va);
 					snapshots.Velocities.TryGetValue(e.EntityB, out float3 vb);
 					float speed = math.length(va - vb);
-					if (snapshots.Charges.Contains(a) && manager.Find(a) is TNTBehavior tntA) tntA.OnImpact(speed);
-					if (snapshots.Charges.Contains(b) && manager.Find(b) is TNTBehavior tntB) tntB.OnImpact(speed);
+					if (snapshots.Charges.Contains(a)) Report(manager, a, e.EntityB, speed);
+					if (snapshots.Charges.Contains(b)) Report(manager, b, e.EntityA, speed);
 				}
 				return;
 			}
@@ -158,7 +158,19 @@ namespace Bpsim.Parts.Simulation
 			};
 			Dependency = job.Schedule(simulation, Dependency);
 			Dependency.Complete();
-			for (int i = 0; i < hits.Length; i++) if (manager.Find(hits[i].Part) is TNTBehavior tnt) tnt.OnImpact(hits[i].Speed);
+			for (int i = 0; i < hits.Length; i++)
+				Report(manager, hits[i].Part, hits[i].Other, hits[i].Speed);
+		}
+
+		private void Report(PartGameplayManager manager, Entity part, Entity other, float speed)
+		{
+			PartBehavior behavior = manager.Find(part);
+			if (behavior is TNTBehavior tnt) tnt.OnImpact(speed);
+			else if (behavior is FuelBoxBehavior tank && EntityManager.Exists(other) && EntityManager.HasComponent<PhysicsMass>(other))
+			{
+				float inverseMass = EntityManager.GetComponentData<PhysicsMass>(other).InverseMass;
+				if (inverseMass > 0f) tank.OnImpact(speed, math.rcp(inverseMass));
+			}
 		}
 
 		/// <summary>Anvil 后端没有 ColliderKey，只能按 body 解析 MegaStructure 的子体。</summary>

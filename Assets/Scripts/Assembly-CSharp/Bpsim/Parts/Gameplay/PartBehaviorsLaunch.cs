@@ -4,6 +4,8 @@ using Bpsim.Parts.Simulation;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Physics;
+using Unity.Transforms;
+using UnityEngine;
 
 namespace Bpsim.Parts.Gameplay
 {
@@ -79,11 +81,18 @@ namespace Bpsim.Parts.Gameplay
 		/// </summary>
 		public const float UnlimitedSpeedCap = float.PositiveInfinity;
 
+		// BPIR Part_(Red)Rocket_03_SET and INSettingsB.
+		private const float ExplosionRadius = 8f;
+		private const float ExplosionImpulse = 25f * 2f;
+		private const float ExplosionCooldown = 0.1f;
+
 		private float m_force;
 
 		private float m_speedLimit;
 
 		private float m_elapsed;
+
+		private float m_nextExplosionTime;
 
 		public override void Init()
 		{
@@ -101,9 +110,53 @@ namespace Bpsim.Parts.Gameplay
 			if (Enabled)
 			{
 				m_elapsed = 0f;
+				if (Info.PartIndex == 2 && (Info.PartType == PartType.Rocket || Info.PartType == PartType.RedRocket))
+				{
+					Explode();
+				}
 			}
 			Manager.Log("launch: " + (Enabled ? "on " : "off ") + Info.PartType + "#" + Info.PartIndex
 				+ " force=" + m_force.ToString("F1") + " limit=" + m_speedLimit.ToString("F1"));
+		}
+
+		private void Explode()
+		{
+			if (Time.time < m_nextExplosionTime) return;
+			m_nextExplosionTime = Time.time + ExplosionCooldown;
+			float3 center = PartVariantPhysics.Position(Part);
+			foreach (Entity target in PartGameplayUtil.Simulator.Parts)
+			{
+				if (target == Part || !PartGameplayUtil.Alive(target)) continue;
+				if (Em.HasComponent<HingePlate>(target))
+				{
+					HingePlate plate = Em.GetComponentData<HingePlate>(target);
+					ApplyExplosionImpulse(plate.Left, center.xy);
+					ApplyExplosionImpulse(plate.Right, center.xy);
+					continue;
+				}
+				if (ApplyExplosionImpulse(target, center.xy) && Manager.Find(target) is TNTBehavior tnt)
+				{
+					tnt.Explode();
+				}
+			}
+			BpsimExplosionVisual.Spawn(center);
+			BplePartAudio.Play("TNT_explosion");
+		}
+
+		private bool ApplyExplosionImpulse(Entity target, float2 center)
+		{
+			if (!Em.HasComponent<LocalTransform>(target)) return false;
+			float2 offset = Em.GetComponentData<LocalTransform>(target).Position.xy - center;
+			float distance = math.length(offset);
+			if (distance > ExplosionRadius) return false;
+			if (Em.HasComponent<PhysicsMass>(target))
+			{
+				float inverseMass = Em.GetComponentData<PhysicsMass>(target).InverseMass;
+				float impulse = ExplosionImpulse / math.pow(math.max(distance, 1f), 1.5f);
+				if (inverseMass > 2.5f) impulse /= inverseMass > 10f ? inverseMass : 0.4f * inverseMass;
+				TNTImpulse.Apply(target, new float3(math.normalizesafe(offset) * impulse, 0f));
+			}
+			return true;
 		}
 
 		public override void Tick(float deltaTime)

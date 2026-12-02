@@ -1,7 +1,40 @@
 using Unity.Entities;
+using Unity.Mathematics;
 
 namespace Bpsim.Parts
 {
+	public struct PartJetSettings : IComponentData
+	{
+		public const float DefaultForce = 1500f;
+
+		public float RequestedForce;
+		public float AngleDegrees;
+
+		public static bool Supports(PartTypeInfo info) => info.PartType == PartType.JetEngine && (uint)info.PartIndex <= 1;
+
+		public static PartJetSettings Clamp(PartTypeInfo info, float force, float angle) => new PartJetSettings
+		{
+			RequestedForce = math.clamp(math.isfinite(force) ? force : DefaultForce, info.PartIndex == 0 ? -1500f : 0f, 3000f),
+			AngleDegrees = info.PartIndex == 1 && math.isfinite(angle) ? math.clamp(angle, -45f, 45f) : 0f
+		};
+
+		public static PartJetSettings Read(EntityManager manager, Entity part, PartTypeInfo info)
+		{
+			if (manager.HasComponent<PartJetSettings>(part))
+			{
+				PartJetSettings settings = manager.GetComponentData<PartJetSettings>(part);
+				return Clamp(info, settings.RequestedForce, settings.AngleDegrees);
+			}
+			return Clamp(info, DefaultForce, 0f);
+		}
+
+		internal static void Apply(EntityManager manager, Entity part, PartJetSettings settings)
+		{
+			if (!manager.HasComponent<PartJetSettings>(part)) manager.AddComponent<PartJetSettings>(part);
+			manager.SetComponentData(part, settings);
+		}
+	}
+
 	/// <summary>
 	/// 燃料管类型，对应 BPSS <c>FuelTube.TubeType</c>。
 	/// </summary>
@@ -123,6 +156,34 @@ namespace Bpsim.Parts
 	/// </summary>
 	public struct FuelTubeVisual : IComponentData
 	{
+		internal static bool AllowsPort(int index, int rotation, int direction)
+			=> index != 2 && index != 5 || (rotation & 1) == (direction & 1);
+
+		internal static (int Sprite, int QuarterTurns) Shape(int ports) => ports switch
+		{
+			9 => (2, 0), 3 => (2, 1), 6 => (2, 2), 12 => (2, 3),
+			7 => (3, 0), 14 => (3, 1), 13 => (3, 2), 11 => (3, 3),
+			_ => (4, 0)
+		};
+
+		internal static int UpdateAuto(EntityManager manager, PartGridMap<PartGridInfo> map, Entity part, int x, int y, int layer)
+		{
+			int ports = 0;
+			for (int direction = 0; direction < 4; direction++)
+			{
+				var (dx, dy) = BitDirectionExtensions.FromIndex(direction).ToVector();
+				if (!map.TryGet(x + dx, y + dy, layer, out PartGridInfo cell) || !cell.HasPart) continue;
+				PartTypeInfo target = manager.GetComponentData<PartTypeValue>(cell.Part).BaseValue;
+				if (target.PartType != PartType.JetEngine || (uint)target.PartIndex > 5) continue;
+				int rotation = manager.GetComponentData<PartTransform>(cell.Part).Rotation;
+				if (AllowsPort(target.PartIndex, rotation, direction)) ports |= 1 << direction;
+			}
+			var (sprite, quarterTurns) = Shape(ports);
+			int ownRotation = manager.GetComponentData<PartTransform>(part).Rotation;
+			float angle = (quarterTurns - (ownRotation & 3)) * math.PI / 2f;
+			Gameplay.PartGameplayUtil.SetFuelTubeSprite(part, "FuelTube_Sprite_" + sprite, angle);
+			return ports;
+		}
 	}
 
 	public struct JetExhaustVisual : IComponentData

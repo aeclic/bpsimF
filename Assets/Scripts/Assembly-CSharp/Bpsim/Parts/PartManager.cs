@@ -195,7 +195,7 @@ namespace Bpsim.Parts
 		}
 
 		/// <param name="flatGround">
-		/// true = 这是给玩家看的「超平坦」空白场景（taffy 式白底 + 无限灰地面 +
+		/// true = 这是给玩家看的「超平坦」空白场景（黑底网格 + 灰地面 +
 		/// 模拟时的运动学物理地面）。QA / 关卡引擎内部造的空测试场景保持 false，
 		/// 不受这块地面的影响。
 		/// </param>
@@ -334,6 +334,7 @@ namespace Bpsim.Parts
 				m_partSimulator = new PartSimulator();
 				m_partSimulator.Run(m_activeScene.UnmanagedRef);
 				Gameplay.PartGameplayManager.Ensure().Begin();
+				Simulation.FuelSystem.Instance?.RebuildNow();
 				Time.timeScale = m_simulationSpeed;
 			}
 		}

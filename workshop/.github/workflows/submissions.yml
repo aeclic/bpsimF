@@ -1,0 +1,30 @@
+name: Workshop submissions
+on:
+  issues:
+    types: [opened, edited, labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to retry, or 0 to verify mirror connectivity
+        type: number
+        default: 0
+permissions:
+  contents: write
+  issues: read
+concurrency:
+  group: workshop-submissions
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.issue.body, '<!-- bpsim-workshop-submission -->') && (github.event.action != 'labeled' || github.event.label.name == 'workshop-approved'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Sync GitHub and Gitee
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITEE_TOKEN: ${{ secrets.WORKSHOP_GITEE_TOKEN }}
+        run: python3 tools/mirror_submission.py

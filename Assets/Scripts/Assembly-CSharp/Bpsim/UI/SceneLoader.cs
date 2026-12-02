@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Bpsim.Levels;
+using Bpsim.Mods;
 using Bpsim.Parts;
+using Bpsim.Workshop;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UI;
@@ -52,6 +54,7 @@ namespace Bpsim.UI
 		private Texture2D m_visualTexture;
 		private string m_visualSignature;
 		private float m_visualNextRefresh;
+		private RectTransform m_transferBar;
 
 		public SceneLoaderMode Mode
 		{
@@ -88,6 +91,7 @@ namespace Bpsim.UI
 			m_bpsimDataPath = Path.Combine(directoryName, "bput");
 			m_innovationDataPath = Path.Combine(directoryName, "Rovio");
 			BuildVisualSection();
+			SetDirty();
 			RefreshVisualSection(force: true);
 		}
 
@@ -158,11 +162,13 @@ namespace Bpsim.UI
 				switch (m_mode)
 				{
 				case SceneLoaderMode.Read:
-					m_header.text = "加载场景";
+					m_header.text = "加载存档";
+					m_transferBar?.gameObject.SetActive(true);
 					m_applyButton.transform.Find("Text").GetComponent<Text>().text = "加载";
 					break;
 				case SceneLoaderMode.Write:
 					m_header.text = "保存场景";
+					m_transferBar?.gameObject.SetActive(false);
 					m_applyButton.transform.Find("Text").GetComponent<Text>().text = "保存";
 					break;
 				}
@@ -182,33 +188,54 @@ namespace Bpsim.UI
 				return;
 			}
 
+			var panelRect = (RectTransform)panel;
+			((RectTransform)transform).sizeDelta = new Vector2(1440f, 660f);
+			SetTopRect((RectTransform)m_path.transform.parent, 32f, 76f, 1376f, 120f);
+			SetTopRect((RectTransform)m_loadFormat.transform.parent, 32f, 211f, 480f, 120f);
+			((RectTransform)m_loadFormat.transform).sizeDelta = new Vector2(480f, 54f);
+			SetTopRect((RectTransform)m_path.transform, 0f, 52f, 1214f, 54f);
+			SetTopRect((RectTransform)m_browseButtons[0].transform, 1226f, 52f, 150f, 54f);
+			SetTopRect((RectTransform)m_browseButtons[1].transform, 1048f, 115f, 155f, 44f);
+			SetTopRect((RectTransform)m_browseButtons[2].transform, 1213f, 115f, 163f, 44f);
+			m_browseButtons[1].GetComponentInChildren<Text>().text = "BPSim 数据";
+			m_browseButtons[2].GetComponentInChildren<Text>().text = "新创数据";
+			if (m_path.placeholder is Text placeholder) placeholder.text = "选择或输入存档路径";
+			SetTopRect((RectTransform)m_applyButton.transform, 1114f, 574f, 140f, 52f);
+			SetTopRect((RectTransform)m_cancelButton.transform, 1268f, 574f, 140f, 52f);
+			m_cancelButton.targetGraphic.color = UiTheme.Current.BarButton;
+			m_cancelButton.GetComponentInChildren<Text>().color = UiTheme.Current.Text;
+			SetTopRect((RectTransform)m_state.transform, 32f, 574f, 1048f, 52f);
+
+			m_transferBar = ModUiKit.Panel(panelRect, Color.clear, 0);
+			m_transferBar.GetComponent<Image>().raycastTarget = false;
+			SetTopRect(m_transferBar, 32f, 490f, 1376f, 58f);
+			CreateTransferButton("导入存档", 0f, ImportSave);
+			CreateTransferButton("导出存档", 174f, () => ExportSave(share: false));
+			CreateTransferButton("分享存档", 348f, () => ExportSave(share: true));
+
 			GameObject sectionObject = new GameObject("SceneVisualSection", typeof(RectTransform), typeof(Image));
 			m_visualSection = (RectTransform)sectionObject.transform;
 			m_visualSection.SetParent(panel, worldPositionStays: false);
 			m_visualSection.anchorMin = m_visualSection.anchorMax = new Vector2(0f, 1f);
 			m_visualSection.pivot = new Vector2(0f, 1f);
-			m_visualSection.anchoredPosition = new Vector2(120f, -455f);
-			// Leave the prefab's state/cancel row visible below the card. The upper
-			// loader controls end at -450 and the status row starts at -660.
-			m_visualSection.sizeDelta = new Vector2(1360f, 190f);
+			m_visualSection.anchoredPosition = new Vector2(32f, -343f);
+			m_visualSection.sizeDelta = new Vector2(1376f, 128f);
 			Image sectionImage = sectionObject.GetComponent<Image>();
-			sectionImage.color = new Color(0.09f, 0.09f, 0.09f, 1f);
+			sectionImage.color = UiTheme.Current.Shade(0.82f);
 			sectionImage.raycastTarget = true;
 
-			CreateVisualText(m_visualSection, "SceneVisualHeader", "场景存档", 22, TextAnchor.MiddleLeft,
-				new Vector2(24f, -8f), new Vector2(300f, 42f), UiTheme.Current.Text);
 			m_visualEmpty = CreateVisualText(m_visualSection, "SceneVisualEmpty", "暂无当前场景", 16, TextAnchor.MiddleCenter,
-				new Vector2(0f, -48f), new Vector2(1360f, 130f), UiTheme.Current.TextMuted);
+				Vector2.zero, new Vector2(1376f, 128f), UiTheme.Current.TextMuted);
 
 			GameObject cardObject = new GameObject("CurrentSceneCard", typeof(RectTransform), typeof(Image));
 			RectTransform card = (RectTransform)cardObject.transform;
 			card.SetParent(m_visualSection, worldPositionStays: false);
 			card.anchorMin = card.anchorMax = new Vector2(0f, 1f);
 			card.pivot = new Vector2(0f, 1f);
-			card.anchoredPosition = new Vector2(10f, -52f);
-			card.sizeDelta = new Vector2(1340f, 132f);
+			card.anchoredPosition = Vector2.zero;
+			card.sizeDelta = new Vector2(1376f, 128f);
 			Image cardImage = cardObject.GetComponent<Image>();
-			cardImage.color = new Color(0.17f, 0.19f, 0.22f, 1f);
+			cardImage.color = UiTheme.Current.Shade(1.2f);
 			cardImage.raycastTarget = true;
 
 			GameObject previewObject = new GameObject("Preview", typeof(RectTransform), typeof(RawImage));
@@ -222,15 +249,54 @@ namespace Bpsim.UI
 			m_visualPreview.color = Color.white;
 			m_visualPreview.raycastTarget = false;
 
-			m_visualSceneName = CreateVisualText(card, "Name", "当前场景", 20, TextAnchor.MiddleLeft,
-				new Vector2(210f, 34f), new Vector2(560f, 34f), UiTheme.Current.Text);
-			m_visualSceneMeta = CreateVisualText(card, "Meta", string.Empty, 14, TextAnchor.MiddleLeft,
-				new Vector2(210f, -6f), new Vector2(560f, 28f), UiTheme.Current.TextMuted);
+			m_visualSceneName = CreateVisualText(card, "Name", "当前场景", 24, TextAnchor.MiddleLeft,
+				new Vector2(210f, -24f), new Vector2(1100f, 40f), UiTheme.Current.Text);
+			m_visualSceneMeta = CreateVisualText(card, "Meta", string.Empty, 18, TextAnchor.MiddleLeft,
+				new Vector2(210f, -69f), new Vector2(1100f, 32f), UiTheme.Current.TextMuted);
+		}
 
-			CreateVisualButton(card, "加载", new Vector2(1080f, 0f), new Vector2(100f, 44f),
-				() => SelectModeAndBrowse(SceneLoaderMode.Read));
-			CreateVisualButton(card, "保存", new Vector2(1190f, 0f), new Vector2(100f, 44f),
-				() => SelectModeAndBrowse(SceneLoaderMode.Write));
+		private static void SetTopRect(RectTransform rect, float x, float y, float width, float height)
+		{
+			rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0f, 1f);
+			rect.anchoredPosition = new Vector2(x, -y);
+			rect.sizeDelta = new Vector2(width, height);
+		}
+
+		private void CreateTransferButton(string label, float x, Action action)
+		{
+			Button button = ModUiKit.Button(m_transferBar, label, UiTheme.Current.BarButton, action, 22);
+			SetTopRect((RectTransform)button.transform, x, 0f, 160f, 52f);
+		}
+
+		private async void ImportSave()
+		{
+			if (m_browsing) return;
+			m_browsing = true;
+			try
+			{
+				using FileSelection selection = await FileAPI.OpenFile(null);
+				if (this == null || selection == null) return;
+				WorkshopSaveTransfer.Import(selection.Path);
+				Close();
+			}
+			catch (Exception ex) { if (this != null) m_state.text = "导入失败 · " + ex.Message; }
+			finally { m_browsing = false; }
+		}
+
+		private async void ExportSave(bool share)
+		{
+			if (m_browsing) return;
+			m_browsing = true;
+			try
+			{
+				string name = PartManager.Instance?.ActiveScene?.SceneName;
+				byte[] bytes = WorkshopSaveTransfer.ExportCurrent(name);
+				string fileName = WorkshopSaveTransfer.SafeName(name) + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".zip";
+				bool saved = await FileAPI.SaveArchive(fileName, bytes, share);
+				if (saved && this != null) m_state.text = share ? "存档已准备分享" : "存档已导出";
+			}
+			catch (Exception ex) { if (this != null) m_state.text = "存档打包失败 · " + ex.Message; }
+			finally { m_browsing = false; }
 		}
 
 		private Text CreateVisualText(Transform parent, string name, string value, int size, TextAnchor alignment,
@@ -253,39 +319,6 @@ namespace Bpsim.UI
 			text.horizontalOverflow = HorizontalWrapMode.Wrap;
 			text.verticalOverflow = VerticalWrapMode.Overflow;
 			return text;
-		}
-
-		private void CreateVisualButton(Transform parent, string label, Vector2 position, Vector2 dimensions, UnityEngine.Events.UnityAction action)
-		{
-			GameObject buttonObject = new GameObject("Button_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
-			RectTransform rect = (RectTransform)buttonObject.transform;
-			rect.SetParent(parent, worldPositionStays: false);
-			rect.anchorMin = rect.anchorMax = new Vector2(0f, 0.5f);
-			rect.pivot = new Vector2(0f, 0.5f);
-			rect.anchoredPosition = position;
-			rect.sizeDelta = dimensions;
-			Image image = buttonObject.GetComponent<Image>();
-			image.color = new Color(0f, 0.196875f, 0.4f, 1f);
-			Button button = buttonObject.GetComponent<Button>();
-			button.targetGraphic = image;
-			ColorBlock colors = button.colors;
-			colors.highlightedColor = new Color(1.15f, 1.15f, 1.15f, 1f);
-			colors.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
-			button.colors = colors;
-			button.onClick.AddListener(action);
-			Text text = CreateVisualText(buttonObject.transform, "Text", label, 16, TextAnchor.MiddleCenter,
-				Vector2.zero, dimensions, Color.white);
-			text.rectTransform.anchorMin = Vector2.zero;
-			text.rectTransform.anchorMax = Vector2.one;
-			text.rectTransform.pivot = new Vector2(0.5f, 0.5f);
-			text.rectTransform.anchoredPosition = Vector2.zero;
-			text.rectTransform.sizeDelta = Vector2.zero;
-		}
-
-		private void SelectModeAndBrowse(SceneLoaderMode mode)
-		{
-			Mode = mode;
-			Browse();
 		}
 
 		private void RefreshVisualSection(bool force)
@@ -448,7 +481,8 @@ namespace Bpsim.UI
 				{
 				case SceneLoaderMode.Read:
 					LoadFromPath(hasSelection ? m_selection.Path : text, format);
-					if (hasSelection) m_selection.Keep();
+					if (hasSelection && string.Equals(LevelSession.ScenePath, Path.GetFullPath(m_selection.Path), StringComparison.Ordinal))
+						m_selection.Keep();
 					break;
 				case SceneLoaderMode.Write:
 					Save(text, format);
@@ -522,8 +556,7 @@ namespace Bpsim.UI
 
 		/// <summary>
 		/// Loads <paramref name="path"/> into a new scene and records it as the session's
-		/// scene, so the next launch can put it back. A blank path asks for an empty scene
-		/// and forgets the recorded one, exactly like the dialog's blank input.
+		/// scene, so the next launch can put it back. A blank path creates an empty scene.
 		/// </summary>
 		/// <remarks>
 		/// A loaded blueprint always lands on the super-flat ground: the player asked for
@@ -534,46 +567,23 @@ namespace Bpsim.UI
 		/// </remarks>
 		internal static void LoadFromPath(string path, SchematicsFormat format)
 		{
-			PartManager manager = PartManager.Instance;
-			PartScene created = null;
-			Action<PartScene> handler = scene => created = scene;
-			SchematicsFormat used = format;
-			manager.SceneLoaded += handler;
-			try
+			if (string.IsNullOrWhiteSpace(path))
 			{
-				if (string.IsNullOrEmpty(path))
-				{
-					// 「加载空场景」= taffy 式超平坦：白底 + 无限灰地面 + 运动学物理地面。
-					manager.LoadEmptyScene("Empty", flatGround: true);
-					LevelSession.ClearScene();
-					return;
-				}
-				string fileNameWithoutExtension = Path.GetFileNameWithoutExtension(path);
-				try
-				{
-					used = LoadFromFile(path, fileNameWithoutExtension, format, flatGround: true);
-				}
-				catch (Exception) when (format != SchematicsFormat.Auto)
-				{
-					// 显式格式读不动时再按内容嗅探重试一次：存档文件通常没有扩展名，
-					// 用户选错格式是常态，重试比直接把 FormatException 弹给玩家有用。
-					used = LoadFromFile(path, fileNameWithoutExtension, SchematicsFormat.Auto, flatGround: true);
-				}
+				PartManager.Instance.LoadEmptyScene("Empty", flatGround: true);
+				return;
 			}
-			finally
+			if (WorkshopSaveTransfer.IsArchive(path))
 			{
-				manager.SceneLoaded -= handler;
-				// PartManager 只登记场景并抛 SceneLoaded，不会替你切换；不在这里选中，
-				// 刚读进来的蓝图就一直是非活动场景，玩家看到的还是旧场景。
-				if (created != null) manager.SelectScene(created.SceneID);
+				WorkshopSaveTransfer.Import(path);
+				return;
 			}
-			LevelSession.RecordScene(path, used);
+			LoadSaveFile(path, format);
 		}
 
-		private static SchematicsFormat LoadFromFile(string path, string name, SchematicsFormat format, bool flatGround)
+		internal static void LoadSaveFile(string path, SchematicsFormat format)
 		{
-			using Stream stream = FileAPI.ReadFileAsStream(path);
-			return PartManager.Instance.LoadScene(stream, name, format, flatGround);
+			if (!LevelSession.LoadSceneFile(path, format, out string error))
+				throw new InvalidDataException(error);
 		}
 
 		private void Save(string path, SchematicsFormat format)

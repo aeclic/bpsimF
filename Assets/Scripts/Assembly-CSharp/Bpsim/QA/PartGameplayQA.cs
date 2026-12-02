@@ -128,7 +128,12 @@ namespace Bpsim.QA
 				Line("env: playing=" + Application.isPlaying + " simulating=" + (PartManager.Instance != null && PartManager.Instance.IsSimulating));
 				yield return null;
 				if (scenario == "tntfamily" || scenario == "tntfamilyunity") yield return TntFamilyRoutine(scenario == "tntfamilyunity");
+				if (scenario == "rocketbuttons") yield return RocketButtonsRoutine();
 				if (scenario == "otherparts" || scenario == "otherpartsunity") yield return OtherPartsRoutine(scenario == "otherpartsunity");
+				if (scenario == "fuelcontrols")
+					yield return FuelControlsRoutine();
+				if (scenario == "jetcrosszero")
+					yield return JetCrossesZeroScenario();
 				if (scenario == "variants" || scenario == "variantsunity") yield return VariantRoutine(scenario == "variantsunity");
 				if (scenario == "wheeldrive") yield return WheelDriveRoutine();
 				if (scenario == "tracksave") yield return TrackSaveWheelDriveRoutine();
@@ -1283,14 +1288,18 @@ namespace Bpsim.QA
 			bool extended = state.Enabled && state.Value > 0.95f;
 			bool visualOk = math.abs(bladeScaleX - 1f) < 0.1f && math.abs(bladeX - 1f) < 0.1f;
 			bool blocked = math.abs(hitX - 2.5f) < 0.15f;
-			bool alphaOk = math.abs(alpha - 0.8f) < 0.05f;
-			return ((extended && visualOk && blocked && alphaOk) ? "PASS" : "FAIL")
+			Entity renderer = FindGateChild(gate, collider: false);
+			bool visible = renderer != Entity.Null && entityManager.HasComponent<LocalToWorld>(renderer)
+				&& math.abs(math.length(entityManager.GetComponentData<LocalToWorld>(renderer).Value.c0.xyz) - 1f) < 0.05f;
+			bool alphaOk = math.abs(alpha - 1f) < 0.05f;
+			return ((extended && visualOk && visible && blocked && alphaOk) ? "PASS" : "FAIL")
 				+ " enabled=" + state.Enabled
 				+ " value=" + state.Value.ToString("F2")
 				+ " target=" + state.TargetLength.ToString("F2")
 				+ " built=" + state.BuiltLength.ToString("F2")
 				+ " colliderScaleX=" + bladeScaleX.ToString("F2")
 				+ " colliderX=" + bladeX.ToString("F2")
+				+ " rendererExtended=" + visible
 				+ " alpha=" + alpha.ToString("F2")
 				+ " opacity=" + state.Opacity.ToString("F2")
 				+ " rayHitX=" + hitX.ToString("F2")
@@ -1429,13 +1438,9 @@ namespace Bpsim.QA
 
 		private static void BuildJetEngineScene(PartScene scene)
 		{
-			// The jet pushes along its own local right axis, so leave it at
-			// rotation 0: thrust shows up as +x travel while gravity pulls it down.
-			// 发动机现在要油才会转（对齐 BPSS 的 IsTriggerable：组里必须有燃料箱），
-			// 所以后面挂一个油箱 + 一根燃料管；燃料管自己就是连接源，三件直接焊成一体。
-			// 燃料件是喷气引擎组的皮肤（索引 4 = 燃料箱、2 = 燃料管、0 = 引擎本体）。
-			Place(scene, PartType.JetEngine, 4, -2, 0, 0);
-			Place(scene, PartType.JetEngine, 2, -1, 0, 0);
+			// With thrust pointing right, put the supply assembly ahead of the exhaust.
+			Place(scene, PartType.JetEngine, 4, 2, 0, 0);
+			Place(scene, PartType.JetEngine, 2, 1, 0, 0);
 			Place(scene, PartType.JetEngine, 0, 0, 0, 0);
 		}
 
@@ -3035,7 +3040,7 @@ namespace Bpsim.QA
 			// 首尾相接的燃料箱 / 发动机就能被它焊进同一个连通组件。
 			Place(scene, PartType.JetEngine, 4, 0, 0, 0);
 			Place(scene, PartType.JetEngine, 2, 1, 0, 0);
-			Place(scene, PartType.JetEngine, 0, 2, 0, 0);
+			Place(scene, PartType.JetEngine, 0, 2, 0, 2);
 		}
 
 		private static void BuildEmptyJetScene(PartScene scene)
@@ -3072,10 +3077,10 @@ namespace Bpsim.QA
 			PartAspect aspect = em.GetAspect<PartAspect>(engine);
 			var behavior = PartGameplayManager.Instance.Find(engine) as JetEngineBehavior;
 			FuelContainer fuel = em.GetComponentData<FuelContainer>(tank);
-			bool hidden = !BasePart.IsTriggerable(aspect);
+			bool visible = BasePart.IsTriggerable(aspect);
 			bool off = behavior != null && !behavior.Enabled;
-			return (hidden && off && fuel.Amount == 0f ? "PASS" : "FAIL")
-				+ " hudHidden=" + hidden + " off=" + off + " fuel=" + fuel.Amount.ToString("F3");
+			return (visible && off && fuel.Amount == 0f ? "PASS" : "FAIL")
+				+ " hudVisible=" + visible + " off=" + off + " fuel=" + fuel.Amount.ToString("F3");
 		}
 
 		private static string VerifyEmptyJet(PartScene scene)
@@ -3162,6 +3167,7 @@ namespace Bpsim.QA
 			Entity valve = FindPart(PartType.JetEngine, 5);
 			if (valve != Entity.Null)
 			{
+				// The valve starts closed. Open it first, then verify a live shutdown.
 				PartSimulation.ProcessTouch(valve);
 			}
 			Entity engine = FindPart(PartType.JetEngine, 0);
@@ -3169,6 +3175,7 @@ namespace Bpsim.QA
 			{
 				PartSimulation.ProcessTouch(engine);
 			}
+			if (valve != Entity.Null) PartSimulation.ProcessTouch(valve);
 		}
 
 		private static string VerifyFuel(PartScene scene)

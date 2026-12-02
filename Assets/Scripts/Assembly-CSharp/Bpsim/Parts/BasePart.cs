@@ -297,7 +297,7 @@ namespace Bpsim.Parts
 
 		public static float GetZOffset(in PartAspect part)
 		{
-			// 变体要按基部件算 Z：彩色框是 -0.45，别的才是 0/0.01。
+			// 变体要按基部件算 Z。
 			// 这里必须用 BaseTypeInfo（建实体时预烘的）而不是 PartVariants.Resolve：
 			// 本函数在 PartTransformSystem 的 [BurstCompile] job 里被调用，
 			// 托管 Dictionary 会让 Burst 报 BC1016。
@@ -311,17 +311,18 @@ namespace Bpsim.Parts
 				return (partIndex >= 5 && partIndex <= 8) ? (-0.45f) : (partTypeInfo.BelongsTo(WoodenBox) ? 0.01f : 0f);
 			}
 			case PartType.MetalFrame:
-				if (!partTypeInfo.BelongsTo(ColoredFrames, TransparentFrames))
+			{
+				if (partTypeInfo.BelongsTo(ColoredFrames, TransparentFrames))
+					return 0f;
+				int partIndex = partTypeInfo.PartIndex;
+				if (partIndex != 5 && partIndex != 6 && partIndex != 8 && partIndex != 9 && partIndex != 11)
 				{
-					int partIndex = partTypeInfo.PartIndex;
-					if (partIndex != 5 && partIndex != 6 && partIndex != 8 && partIndex != 9 && partIndex != 11)
-					{
-						result = (partTypeInfo.BelongsTo(MetalBox) ? 0.01f : 0f);
-						goto IL_00f1;
-					}
+					result = (partTypeInfo.BelongsTo(MetalBox) ? 0.01f : 0f);
+					goto IL_00f1;
 				}
 				result = -0.45f;
 				goto IL_00f1;
+			}
 			case PartType.Pig:
 			case PartType.KingPig:
 			case PartType.GoldenPig:
@@ -359,6 +360,12 @@ namespace Bpsim.Parts
 			int x = partTransform.X;
 			int y = partTransform.Y;
 			return -((int)math.round(1000f * localToWorld.Position.z) << 16) - (2 * x + 3 * y);
+		}
+
+		internal static bool IsBracketMountedPropulsion(PartTypeInfo info)
+		{
+			return info.PartType == PartType.SodaBottle || info.PartType == PartType.CokeBottle
+				|| info.PartType == PartType.Rocket || info.PartType == PartType.RedRocket;
 		}
 
 		public static int GetAttachmentCount(PartAspect part)
@@ -531,7 +538,7 @@ namespace Bpsim.Parts
 				&& PartManager.Instance != null && PartManager.Instance.IsSimulating)
 			{
 				return Gameplay.PartGameplayManager.Instance?.Find(partAspect.Entity) is Gameplay.JetEngineBehavior engine
-					&& engine.CanStart;
+					&& (engine.Enabled || engine.CanStart);
 			}
 			return IsTriggerable(partAspect.TypeInfo);
 		}
@@ -591,6 +598,19 @@ namespace Bpsim.Parts
 		public static IEnumerable<PartTriggerButtonInfo> GetTriggerButtonInfo(PartAspect partAspect)
 		{
 			PartType partType = partAspect.PartType;
+			if (partType == PartType.JetEngine)
+			{
+				int component = partAspect.ConnectedComponent;
+				if (partAspect.BaseTypeInfo.PartIndex == 5)
+					yield return new PartTriggerButtonInfo(PartButtonType.Trigger, 4, partType, 0, component, consistent: true);
+				else if (PartJetSettings.Supports(partAspect.BaseTypeInfo))
+				{
+					yield return new PartTriggerButtonInfo(PartButtonType.Trigger, 0, partType, 0, component, consistent: true);
+					int network = Simulation.FuelSystem.Instance?.GetGroup(partAspect.Entity) ?? -1;
+					yield return new PartTriggerButtonInfo(PartButtonType.Trigger, 1, partType, 2 * network, component, consistent: true);
+				}
+				yield break;
+			}
 			if (partType == PartType.ElectricalPart && partAspect.BaseTypeInfo.PartIndex == 11)
 			{
 				yield break;
@@ -618,12 +638,48 @@ namespace Bpsim.Parts
 			}
 			else
 			{
-				yield return new PartTriggerButtonInfo(PartButtonType.Trigger, 0, partAspect.PartType, partAspect.PartIndex, 0);
+				PartTypeInfo baseType = partAspect.BaseTypeInfo;
+				var button = new PartButtonInfo(PartButtonType.Trigger, 0, partType, partAspect.PartIndex, 0);
+				bool propulsion = IsBracketMountedPropulsion(baseType);
+				button.DirectionRotation = baseType.PartType switch
+				{
+					PartType.GrapplingHook or PartType.TNT => partAspect.Rotation & 7,
+					PartType.Bellows or PartType.PoweredUmbrella or PartType.SpringBoxingGlove
+						or PartType.Kicker or PartType.Gearbox or PartType.Pumpkin => partAspect.Rotation & 3,
+					_ => propulsion ? (partAspect.Rotation + (partAspect.Flipped ? 2 : 0)) & 3 : 0
+				};
+				yield return new PartTriggerButtonInfo(button, consistent: propulsion);
 			}
 		}
 
 		public static IEnumerable<PartSliderButtonInfo> GetSliderButtonInfo(PartAspect partAspect)
 		{
+			if (partAspect.BaseTypeInfo.PartType == PartType.MechanicalPart && partAspect.BaseTypeInfo.PartIndex == 4)
+			{
+				EntityManager manager = PartManager.Instance.System.EntityManager;
+				if (manager.HasComponent<MechanicalGate>(partAspect.Entity))
+				{
+					var gate = manager.GetComponentData<MechanicalGate>(partAspect.Entity);
+					yield return new PartSliderButtonInfo(PartButtonType.Slider, 1, PartType.MechanicalPart, 4,
+						partAspect.ConnectedComponent, new PartSliderButton.Range(gate.TargetLength, 1f, 0.1f, 8f, 0.1f, 0.01f));
+				}
+				yield break;
+			}
+			if (PartJetSettings.Supports(partAspect.BaseTypeInfo) &&
+				Gameplay.PartGameplayManager.Instance?.Find(partAspect.Entity) is Gameplay.JetEngineBehavior jet)
+			{
+				int network = Simulation.FuelSystem.Instance?.GetGroup(partAspect.Entity) ?? -1;
+				bool vectoring = partAspect.BaseTypeInfo.PartIndex == 1;
+				// Separate the reverse-capable and vectoring models when they share a tank.
+				int forceGroup = 2 * network + (vectoring ? 1 : 0);
+				yield return new PartSliderButtonInfo(PartButtonType.Slider, 2, PartType.JetEngine, forceGroup,
+					partAspect.ConnectedComponent, new PartSliderButton.Range(jet.RequestedForce, PartJetSettings.DefaultForce,
+						vectoring ? 0f : -1500f, 3000f, 100f, 0.02f));
+				if (vectoring)
+					yield return new PartSliderButtonInfo(PartButtonType.Slider, 3, PartType.JetEngine, forceGroup,
+						partAspect.ConnectedComponent, new PartSliderButton.Range(jet.AngleDegrees, 0f, -45f, 45f, 2.5f, 0.02f));
+				yield break;
+			}
 			if (partAspect.BaseTypeInfo.PartType == PartType.ElectricalPart && partAspect.BaseTypeInfo.PartIndex == 11
 				&& PartManager.Instance != null && PartManager.Instance.System.EntityManager.HasComponent<CircuitPart>(partAspect.Entity))
 			{
@@ -633,11 +689,14 @@ namespace Bpsim.Parts
 					new PartSliderButton.Range(resistor.ValueA, 1f, 0.1f, 10f, 0.1f, 0.01f));
 				yield break;
 			}
-			// Directional umbrellas (#3/#5) are controlled by their single trigger button:
-			// tap toggles the canopy, horizontal drag adjusts DeltaAngle. A separate white
-			// slider button duplicated the control in the HUD, so it is intentionally absent.
-			if (partAspect.PartType == PartType.Umbrella)
-				yield break;
+			if (partAspect.PartType == PartType.Umbrella &&
+				Gameplay.PartGameplayManager.Instance?.Find(partAspect.Entity) is Gameplay.UmbrellaBehavior umbrella
+				&& umbrella.HasAngleControl)
+			{
+				yield return new PartSliderButtonInfo(PartButtonType.Slider, 1, PartType.Umbrella,
+					GetUmbrellaDirection(partAspect), partAspect.ConnectedComponent,
+					new PartSliderButton.Range(umbrella.DeltaAngle * Mathf.Rad2Deg, 0f, -180f, 180f, 5f, 0.02f));
+			}
 		}
 
 		internal static int GetLightDirection(PartAspect part)

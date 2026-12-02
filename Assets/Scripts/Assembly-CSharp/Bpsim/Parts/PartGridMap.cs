@@ -62,6 +62,18 @@ namespace Bpsim.Parts
 			m_data.Clear();
 		}
 
+		internal void TranslateRows(int deltaY)
+		{
+			using var entries = m_data.GetKeyValueArrays(Allocator.Temp);
+			m_data.Clear();
+			for (int i = 0; i < entries.Keys.Length; i++)
+			{
+				int3 cell = entries.Keys[i];
+				cell.y += deltaY;
+				m_data.Add(cell, entries.Values[i]);
+			}
+		}
+
 		public void Dispose()
 		{
 			m_data.Dispose();

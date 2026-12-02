@@ -876,6 +876,11 @@ namespace Bpsim.Parts
 
 		private void UpdateAttachments(Entity part, PartTypeInfo type)
 		{
+			if (type.PartType == PartType.JetEngine && type.PartIndex == 3)
+			{
+				PartTransform transform = EntityManager.GetComponentData<PartTransform>(part);
+				FuelTubeVisual.UpdateAuto(EntityManager, m_partMap, part, transform.X, transform.Y, GetPartLayer(part));
+			}
 			int attachmentCount = BasePart.GetAttachmentCount(type);
 			if (attachmentCount == 0 || !EntityManager.HasBuffer<PartAttachment>(part))
 			{
@@ -907,6 +912,13 @@ namespace Bpsim.Parts
 			bool flag4 = FindPartAt(x - 1, y, layer, out part4);
 			Entity part5;
 			bool flag5 = FindPartAt(x, y - 1, layer, out part5);
+			if (BasePart.IsBracketMountedPropulsion(EntityManager.GetComponentData<PartTypeValue>(part).BaseValue))
+			{
+				flag2 = IsConnectionSourceFacing(x + 1, y, layer, BitDirection.Left);
+				flag3 = IsConnectionSourceFacing(x, y + 1, layer, BitDirection.Down);
+				flag4 = IsConnectionSourceFacing(x - 1, y, layer, BitDirection.Right);
+				flag5 = IsConnectionSourceFacing(x, y - 1, layer, BitDirection.Up);
+			}
 			for (int i = 0; i < attachments.Length; i++)
 			{
 				if (attachments[i] == Entity.Null)
@@ -1387,6 +1399,18 @@ namespace Bpsim.Parts
 			PartFreeTransform freeTransform = GetPartFreeTransform(part);
 			freeTransform.Scale = scale;
 			return TrySetPartFree(part, in freeTransform);
+		}
+
+		internal void TranslateAllPartRows(int deltaY)
+		{
+			Update();
+			m_partMap.TranslateRows(deltaY);
+			foreach (Entity part in m_parts)
+			{
+				PartTransform transform = EntityManager.GetComponentData<PartTransform>(part);
+				transform.Y += deltaY;
+				EntityManager.SetComponentData(part, transform);
+			}
 		}
 
 		/// <summary>整场自由平移：所有部件的 Offset 累加，格子坐标不动。</summary>

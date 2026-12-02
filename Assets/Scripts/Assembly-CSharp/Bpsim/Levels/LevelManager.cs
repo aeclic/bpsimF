@@ -37,32 +37,11 @@ namespace Bpsim.Levels
 
 		private void Start()
 		{
-			if (PartManager.Instance != null)
-			{
-				PartManager.Instance.SceneUnloaded += OnSceneUnloaded;
-			}
 			if (!LevelSession.AutoRestore || (!LevelSession.HasLevel && !LevelSession.HasScene))
 			{
 				return;
 			}
 			StartCoroutine(RestoreSession());
-		}
-
-		/// <summary>
-		/// Drops the recorded schematics file when its scene tab is closed, so quitting with
-		/// the tab already gone does not bring the same file back on the next launch.
-		/// </summary>
-		private void OnSceneUnloaded(PartScene scene)
-		{
-			if (scene == null)
-			{
-				return;
-			}
-			string path = LevelSession.ScenePath;
-			if (!string.IsNullOrEmpty(path) && Path.GetFileNameWithoutExtension(path) == scene.SceneName)
-			{
-				LevelSession.ClearScene();
-			}
 		}
 
 		/// <summary>

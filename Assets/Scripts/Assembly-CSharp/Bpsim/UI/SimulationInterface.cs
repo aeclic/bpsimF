@@ -4,7 +4,6 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.EnhancedTouch;
-using UnityEngine.InputSystem.Utilities;
 using UnityEngine.UI;
 
 namespace Bpsim.UI
@@ -173,13 +172,20 @@ namespace Bpsim.UI
 		/// </remarks>
 		public void ProcessTouch()
 		{
-			bool pressed = IsPointerPressed();
-			if (m_pointerDown || !pressed)
+			if (Touchscreen.current != null)
 			{
-				m_pointerDown = pressed;
-				return;
+				EnsureEnhancedTouch();
+				var touches = UnityEngine.InputSystem.EnhancedTouch.Touch.activeTouches;
+				for (int i = 0; i < touches.Count; ++i)
+				{
+					var touch = touches[i];
+					if (touch.phase == UnityEngine.InputSystem.TouchPhase.Began)
+						TriggerAt(touch.screenPosition);
+				}
+				if (touches.Count > 0) return;
 			}
-			ProcessTouch(GetPointer());
+			if (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
+				TriggerAt(Mouse.current.position.ReadValue());
 		}
 
 		/// <summary>
@@ -188,12 +194,19 @@ namespace Bpsim.UI
 		internal void ProcessTouch(PointerData pointer)
 		{
 			bool pressedThisFrame = pointer.IsPressed && !m_pointerDown;
-			m_pointerDown = pointer.IsPressed || IsPointerPressed();
+			m_pointerDown = pointer.IsPressed;
 			if (!pressedThisFrame)
 			{
 				return;
 			}
-			PartSimulation.ProcessTouch(PartManager.Instance.PartSimulator.UnmanagedRef, pointer.Point);
+			TriggerAt(pointer.Point);
+		}
+
+		private void TriggerAt(Vector2 point)
+		{
+			GameObject surface = m_sceneScreen != null ? m_sceneScreen.gameObject : null;
+			if (EventSystem.current == null || !EventSystem.current.IsPointerOverUIObject(point, out _, surface))
+				PartSimulation.ProcessTouch(PartManager.Instance.PartSimulator.UnmanagedRef, point);
 		}
 
 		/// <summary>
@@ -208,61 +221,5 @@ namespace Bpsim.UI
 			}
 		}
 
-		/// <summary>
-		/// 不区分是否压在 UI 上：这一帧指针（鼠标左键 / 任一手指）是不是按着的。
-		/// </summary>
-		private static bool IsPointerPressed()
-		{
-			if (Touchscreen.current != null)
-			{
-				EnsureEnhancedTouch();
-				return UnityEngine.InputSystem.EnhancedTouch.Touch.activeTouches.Count > 0;
-			}
-			if (Mouse.current != null)
-			{
-				return Mouse.current.leftButton.isPressed;
-			}
-			return false;
-		}
-
-		private PointerData GetPointer()
-		{
-			if (Touchscreen.current != null)
-			{
-				EnsureEnhancedTouch();
-				ReadOnlyArray<UnityEngine.InputSystem.EnhancedTouch.Touch> activeTouches = UnityEngine.InputSystem.EnhancedTouch.Touch.activeTouches;
-				if (activeTouches.Count == 0)
-				{
-					return PointerData.Empty;
-				}
-				UnityEngine.InputSystem.EnhancedTouch.Touch touch = activeTouches[0];
-				if (EventSystem.current.IsPointerOverUIObject(touch.screenPosition))
-				{
-					return PointerData.Empty;
-				}
-				float scroll = 0f;
-				if (activeTouches.Count >= 2)
-				{
-					UnityEngine.InputSystem.EnhancedTouch.Touch touch2 = activeTouches[1];
-					Vector2 vector = touch.screenPosition - touch2.screenPosition;
-					Vector2 vector2 = vector - (touch.delta - touch2.delta);
-					scroll = vector.magnitude - vector2.magnitude;
-				}
-				return new PointerData(pressed: true, touch.screenPosition, touch.delta, scroll, (float)touch.time);
-			}
-			if (Mouse.current != null)
-			{
-				Mouse current = Mouse.current;
-				Vector2 vector3 = current.position.ReadValue();
-				if (EventSystem.current.IsPointerOverUIObject(vector3))
-				{
-					return PointerData.Empty;
-				}
-				Vector2 delta = current.delta.ReadValue();
-				float scroll2 = current.scroll.ReadValue().y / 120f;
-				return new PointerData(current.leftButton.isPressed, vector3, delta, scroll2, Time.unscaledTime);
-			}
-			return PointerData.Empty;
-		}
 	}
 }

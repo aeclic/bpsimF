@@ -2,44 +2,14 @@ using Bpsim.Collections;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
+using Bpsim.Parts.Gameplay;
+using Bpsim.UI;
 using Unity.Jobs;
 using Unity.Mathematics;
 
 namespace Bpsim.Parts.Simulation
 {
-	/// <summary>
-	/// 燃料系统，对应 BPSS 901-17.0 的 <c>FuelSystem.cs</c>。
-	/// </summary>
-	/// <remarks>
-	/// <para>
-	/// BPSS 的做法是：把「燃料箱 / 燃料管 / 耗油件」挑出来，用并查集按「管子的邻居规则」
-	/// 聚成若干燃料连通组；每步先汇总每组的总需求与总可供给量，再按
-	/// <c>min(可供给 / 需求, 1)</c> 的比例把油分给每个耗油件、按同样比例从每个燃料箱抽走，
-	/// 最后让同一焊接组件里的 <c>Engine</c> 部件给燃料箱缓慢回油。
-	/// </para>
-	/// <para>
-	/// 这里保持完全相同的算法，但按 ECS 的方式拆成两段：
-	/// </para>
-	/// <list type="bullet">
-	/// <item><description>
-	/// <b>拓扑重建</b>（管理侧，低频）：只在零件增减、阀门开关、或每隔一段时间跑一次，
-	/// 用 <see cref="NativeDisjointSet"/> 建组、把同组成员在 <c>NativeList&lt;Entity&gt;</c>
-	/// 里排成连续区间，并写好每组的起止下标。这样每步的分油作业可以按组并行，
-	/// 组之间没有任何共享写入。
-	/// </description></item>
-	/// <item><description>
-	/// <b>分油</b>（Burst 作业，每步）：<see cref="DistributeJob"/> 以「组」为并行单位，
-	/// 每组只碰自己的成员，因此不需要任何锁或原子加。
-	/// </description></item>
-	/// </list>
-	/// <para>
-	/// 与 BPSS 的差异只有两处，都是 bpsim 没有对应概念造成的：
-	/// ① BPSS 用 <c>Contraption.FindPartJoints</c> + <c>m_enclosedPart</c> 判断燃料箱连着谁，
-	/// 这里换成「同一焊接组件 + 网格四邻域（装着燃料箱的框按框的格子算）」；
-	/// ② BPSS 燃料管的自动型号会按四个邻居换 sprite，这里交给
-	/// <c>PartGameplayUtil.SetSprite</c> + <c>FuelTubeSystem</c>（见 PartBehaviorsFuel.cs）。
-	/// </para>
-	/// </remarks>
+	/// <summary>Builds fuel networks and distributes fuel proportionally each physics step.</summary>
 	[UpdateInGroup(typeof(PartSimulationSystemGroup))]
 	internal partial class FuelSystem : SystemBase
 	{
@@ -51,9 +21,6 @@ namespace Bpsim.Parts.Simulation
 
 		/// <summary>BPSS <c>FuelSystem.FixedUpdate</c>：每个 <c>Engine</c> 部件给同焊接组件 <c>+0.2 * dt</c>。</summary>
 		private const float EngineRefuelRate = 0.2f;
-
-		/// <summary>拓扑重建的最长间隔（秒）。焊接关系变化不一定会改动零件数量，靠这个兜底。</summary>
-		private const float RebuildInterval = 2f;
 
 		/// <summary>
 		/// 分油作业：一个组一个并行槽，组内串行汇总 + 串行分配。
@@ -214,15 +181,7 @@ namespace Bpsim.Parts.Simulation
 
 		private ComponentLookup<PartConnectedComponent> m_connectedLookup;
 
-		private ComponentLookup<PartTransform> m_transformLookup;
-
-		private ComponentLookup<PartBuildLayer> m_layerLookup;
-
-		private ComponentLookup<ContainedPart> m_containedLookup;
-
 		private int m_groupCount;
-
-		private float m_rebuildTimer = RebuildInterval;
 
 		private static int s_dirty = 1;
 
@@ -247,21 +206,18 @@ namespace Bpsim.Parts.Simulation
 			return true;
 		}
 
-		public bool HasAvailableFuel(Entity consumer)
+		public int GetGroup(Entity part)
 		{
-			if (!EntityManager.Exists(consumer) || !EntityManager.HasComponent<FuelGroupIndex>(consumer)) return false;
-			int group = EntityManager.GetComponentData<FuelGroupIndex>(consumer).Value;
+			if (s_dirty != 0) RebuildNow();
+			return EntityManager.Exists(part) && EntityManager.HasComponent<FuelGroupIndex>(part)
+				? EntityManager.GetComponentData<FuelGroupIndex>(part).Value : -1;
+		}
+
+		public bool HasTank(Entity consumer)
+		{
+			int group = GetGroup(consumer);
 			if (group < 0 || group >= m_groupCount || !m_groupStart.IsCreated || !m_members.IsCreated) return false;
-			for (int i = m_groupStart[group]; i < m_groupStart[group + 1]; i++)
-			{
-				Entity member = m_members[i];
-				if (EntityManager.Exists(member) && EntityManager.HasComponent<FuelContainer>(member)
-					&& EntityManager.GetComponentData<FuelContainer>(member).Amount > 0f)
-				{
-					return true;
-				}
-			}
-			return false;
+			return m_states[group].Containers != 0;
 		}
 
 		/// <summary>
@@ -276,14 +232,7 @@ namespace Bpsim.Parts.Simulation
 			{
 				return;
 			}
-			m_consumerLookup.Update(ref base.CheckedStateRef);
-			m_containerLookup.Update(ref base.CheckedStateRef);
-			m_connectedLookup.Update(ref base.CheckedStateRef);
-			m_transformLookup.Update(ref base.CheckedStateRef);
-			m_layerLookup.Update(ref base.CheckedStateRef);
-			m_containedLookup.Update(ref base.CheckedStateRef);
 			s_dirty = 0;
-			m_rebuildTimer = RebuildInterval;
 			m_lastPartCount = manager.PartSimulator.Unmanaged.Parts.Length;
 			Rebuild(manager);
 		}
@@ -303,9 +252,6 @@ namespace Bpsim.Parts.Simulation
 			m_consumerLookup = CheckedStateRef.GetComponentLookup<FuelConsumer>(isReadOnly: false);
 			m_containerLookup = CheckedStateRef.GetComponentLookup<FuelContainer>(isReadOnly: false);
 			m_connectedLookup = CheckedStateRef.GetComponentLookup<PartConnectedComponent>(isReadOnly: true);
-			m_transformLookup = CheckedStateRef.GetComponentLookup<PartTransform>(isReadOnly: true);
-			m_layerLookup = CheckedStateRef.GetComponentLookup<PartBuildLayer>(isReadOnly: true);
-			m_containedLookup = CheckedStateRef.GetComponentLookup<ContainedPart>(isReadOnly: true);
 			m_groupCount = 0;
 		}
 
@@ -353,19 +299,12 @@ namespace Bpsim.Parts.Simulation
 			{
 				return;
 			}
-			m_consumerLookup.Update(ref base.CheckedStateRef);
-			m_containerLookup.Update(ref base.CheckedStateRef);
-			m_connectedLookup.Update(ref base.CheckedStateRef);
-			m_transformLookup.Update(ref base.CheckedStateRef);
-			m_layerLookup.Update(ref base.CheckedStateRef);
-			m_containedLookup.Update(ref base.CheckedStateRef);
 			float deltaTime = World.Time.DeltaTime;
-			m_rebuildTimer -= deltaTime;
 			int partCount = manager.PartSimulator.Unmanaged.Parts.Length;
-			if (s_dirty != 0 || m_rebuildTimer <= 0f || partCount != m_lastPartCount)
+			if (s_dirty != 0 || partCount != m_lastPartCount
+				|| m_lastJointCount != manager.PartSimulator.Unmanaged.Joints.Length)
 			{
 				s_dirty = 0;
-				m_rebuildTimer = RebuildInterval;
 				m_lastPartCount = partCount;
 				Rebuild(manager);
 			}
@@ -373,6 +312,12 @@ namespace Bpsim.Parts.Simulation
 			{
 				return;
 			}
+			PartGameplayManager gameplay = PartGameplayManager.Instance;
+			for (int i = 0; i < m_members.Length; i++)
+				if (gameplay?.Find(m_members[i]) is JetEngineBehavior jet) jet.RequestFuel(deltaTime);
+			m_consumerLookup.Update(ref CheckedStateRef);
+			m_containerLookup.Update(ref CheckedStateRef);
+			m_connectedLookup.Update(ref CheckedStateRef);
 			DistributeJob job = new DistributeJob
 			{
 				Members = m_members.AsArray(),
@@ -386,9 +331,19 @@ namespace Bpsim.Parts.Simulation
 				DeltaTime = deltaTime
 			};
 			base.Dependency = job.Schedule(m_groupCount, 1, base.Dependency);
+			Dependency.Complete();
+			for (int i = 0; i < m_members.Length; i++)
+			{
+				PartBehavior behavior = gameplay?.Find(m_members[i]);
+				if (behavior is JetEngineBehavior jet) jet.ConsumeFuel(deltaTime);
+				else if (behavior is FuelBoxBehavior box) box.UpdateFuel();
+			}
+			for (int i = 0; i < m_members.Length; i++)
+				if (gameplay?.Find(m_members[i]) is JetEngineBehavior jet) jet.ApplyExhaustHeat(deltaTime);
 		}
 
 		private int m_lastPartCount = -1;
+		private int m_lastJointCount = -1;
 
 		/// <summary>
 		/// 重建燃料连通图。只在拓扑可能变化时调用，所以这里允许用管理侧代码
@@ -396,6 +351,7 @@ namespace Bpsim.Parts.Simulation
 		/// </summary>
 		private void Rebuild(PartManager manager)
 		{
+			Dependency.Complete();
 			m_memberSlots.Clear();
 			m_engineCount.Clear();
 			m_containerCount.Clear();
@@ -404,6 +360,8 @@ namespace Bpsim.Parts.Simulation
 			m_groupCount = 0;
 			EntityManager em = EntityManager;
 			ref PartSimulatorUnmanaged simulator = ref manager.PartSimulator.Unmanaged;
+			em.CompleteDependencyBeforeRO<PartConnectedComponent>();
+			m_lastJointCount = simulator.Joints.Length;
 			NativeList<Entity> parts = simulator.Parts;
 			// 装着燃料箱的框：容器 → 被装进去的件。燃料箱自己不在网格里占格，
 			// 所以判断「燃料箱挨着谁」时要用它所在框的格子（对应 BPSS 的 m_enclosedPart）。
@@ -431,6 +389,14 @@ namespace Bpsim.Parts.Simulation
 				{
 					continue;
 				}
+				if (em.HasComponent<PartTypeValue>(part2)
+					&& em.GetComponentData<PartTypeValue>(part2).Value.PartType is (PartType.Engine or PartType.EngineSmall or PartType.EngineBig)
+					&& em.HasComponent<PartConnectedComponent>(part2))
+				{
+					int component = em.GetComponentData<PartConnectedComponent>(part2).Index;
+					m_engineCount.TryGetValue(component, out int engines);
+					m_engineCount[component] = engines + 1;
+				}
 				bool hasContainer = em.HasComponent<FuelContainer>(part2);
 				bool hasConsumer = em.HasComponent<FuelConsumer>(part2);
 				bool hasTube = em.HasComponent<FuelTubeLink>(part2);
@@ -447,6 +413,7 @@ namespace Bpsim.Parts.Simulation
 				m_groupStart[0] = 0;
 				m_states.Dispose();
 				m_states = new NativeArray<FuelGroupState>(0, Allocator.Persistent);
+				if (PartButtonList.Instance != null) PartButtonList.Instance.NeedsUpdate = true;
 				// 没有燃料部件时把残留的分组标记清掉，避免 behavior 读到过期组号。
 				for (int k = 0; k < parts.Length; k++)
 				{
@@ -489,12 +456,6 @@ namespace Bpsim.Parts.Simulation
 					int component = connectedIndex[l];
 					m_containerCount.TryGetValue(component, out int boxes);
 					m_containerCount[component] = boxes + 1;
-				}
-				if (em.HasComponent<PartTypeValue>(part4) && em.GetComponentData<PartTypeValue>(part4).Value.PartType == PartType.Engine)
-				{
-					int component2 = connectedIndex[l];
-					m_engineCount.TryGetValue(component2, out int engines);
-					m_engineCount[component2] = engines + 1;
 				}
 			}
 			// 第三遍：四邻域连边。管子按自身轴向限制方向，阀门关了就不导通，
@@ -566,6 +527,13 @@ namespace Bpsim.Parts.Simulation
 			for (int s = 0; s < count; s++)
 			{
 				Entity part6 = m_scratchParts[s];
+				if (em.HasComponent<FuelContainer>(part6))
+				{
+					int group = groupOf[s];
+					FuelGroupState state = m_states[group];
+					state.Containers++;
+					m_states[group] = state;
+				}
 				FuelGroupIndex value = new FuelGroupIndex
 				{
 					Value = groupOf[s]
@@ -588,6 +556,7 @@ namespace Bpsim.Parts.Simulation
 			groupOf.Dispose();
 			groupCounts.Dispose();
 			cursor.Dispose();
+			if (PartButtonList.Instance != null) PartButtonList.Instance.NeedsUpdate = true;
 		}
 
 		/// <summary>

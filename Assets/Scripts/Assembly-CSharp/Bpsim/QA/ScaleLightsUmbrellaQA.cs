@@ -73,6 +73,7 @@ namespace Bpsim.QA
 				if (scope == "scale" || scope == "all") yield return CheckScale();
 				if (scope == "lights" || scope == "all") yield return CheckLights();
 				if (scope == "umbrella" || scope == "all") yield return CheckUmbrella();
+				if (scope == "propulsion") yield return CheckPropulsionAttachments();
 			}
 			finally
 			{
@@ -107,6 +108,52 @@ namespace Bpsim.QA
 			PartManager.Instance.EndSimulation();
 			m_testScene.Unmanaged.ClearParts();
 			yield return null;
+		}
+
+		private IEnumerator CheckPropulsionAttachments()
+		{
+			UserSettings.Instance.SimulationSettings.CreateJoints = true;
+			var manager = PartManager.Instance;
+			var em = manager.System.EntityManager;
+			foreach (var type in new[] { PartType.SodaBottle, PartType.CokeBottle, PartType.Rocket, PartType.RedRocket })
+			{
+				yield return ResetScene();
+				Entity isolated = Place(type, 0, 0, 0);
+				Entity neighbor = Place(type, 0, 1, 0);
+				Entity mounted = Place(type, 0, 4, 0, 1);
+				Entity chassis = Place(PartType.MetalFrame, 0, 3, 0);
+				yield return null;
+				em.CompleteAllTrackedJobs();
+				Check(type + " adjacent target brackets", HasOnlyAttachment(em, isolated, Direction.Down)
+					&& HasOnlyAttachment(em, neighbor, Direction.Down));
+				Check(type + " rotated chassis bracket", HasOnlyAttachment(em, mounted, Direction.Up));
+				manager.StartSimulation();
+				Check(type + " target pair stays separate", ComponentAt(em, 0) != ComponentAt(em, 1));
+				Check(type + " joins chassis", ComponentAt(em, 4) == ComponentAt(em, 3));
+			}
+
+			int ComponentAt(EntityManager entities, int x)
+			{
+				foreach (Entity entity in manager.PartSimulator.Unmanaged.Parts)
+				{
+					PartAspect aspect = entities.GetAspect<PartAspect>(entity);
+					if (aspect.CoordX == x && aspect.CoordY == 0) return aspect.ConnectedComponent;
+				}
+				return -x - 1;
+			}
+		}
+
+		private static bool HasOnlyAttachment(EntityManager em, Entity part, Direction expected)
+		{
+			if (part == Entity.Null || !em.HasBuffer<PartAttachment>(part)) return false;
+			int visible = 0;
+			foreach (var attachment in em.GetBuffer<PartAttachment>(part))
+			{
+				if (em.HasComponent<Unity.Rendering.DisableRendering>(attachment.Child)) continue;
+				if (attachment.Direction != (int)expected) return false;
+				visible++;
+			}
+			return visible == 1;
 		}
 
 		private IEnumerator CheckScale()

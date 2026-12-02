@@ -32,15 +32,21 @@ namespace Bpsim.UI
 			return eventSystem.IsPointerOverUIObject(position, out raycastResult);
 		}
 
-		public static bool IsPointerOverUIObject(this EventSystem eventSystem, Vector2 position, out RaycastResult raycastResult)
+		public static bool IsPointerOverUIObject(this EventSystem eventSystem, Vector2 position, out RaycastResult raycastResult,
+			GameObject passthrough = null)
 		{
 			PointerEventData pointerEventData = new PointerEventData(eventSystem);
 			pointerEventData.position = position;
 			eventSystem.RaycastAll(pointerEventData, s_raycastResults);
-			bool flag = s_raycastResults.Count > 0;
-			raycastResult = (flag ? s_raycastResults[0] : default(RaycastResult));
+			raycastResult = default;
+			foreach (RaycastResult hit in s_raycastResults)
+			{
+				if (hit.gameObject == passthrough) continue;
+				raycastResult = hit;
+				break;
+			}
 			s_raycastResults.Clear();
-			return flag;
+			return raycastResult.gameObject != null;
 		}
 
 		public static UniTask PlayFadeInAnimation(this CanvasRenderer canvasRenderer, float duration, bool ignoreTimeScale)

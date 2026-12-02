@@ -1,4 +1,5 @@
 using Bpsim.Collections;
+using Bpsim.Parts.Gameplay;
 using Bpsim.UI;
 using System.Collections.Generic;
 using Unity.Collections;
@@ -14,9 +15,15 @@ namespace Bpsim.Parts.Simulation
 	{
 		public static void SendButtonEvent(PartButtonEvent partButtonEvent)
 		{
+			if (PartManager.Instance == null || !PartManager.Instance.IsSimulating) return;
 			if (partButtonEvent.PartButtonType == PartButtonType.Trigger)
 			{
 				ProcessTouch(partButtonEvent.Part);
+			}
+			else if (partButtonEvent.PartButtonType == PartButtonType.Slider
+				&& PartGameplayManager.Instance?.Find(partButtonEvent.Part) is JetEngineBehavior jet)
+			{
+				jet.SetSlider(partButtonEvent.ButtonIndex, partButtonEvent.SliderValue);
 			}
 			else if (partButtonEvent.PartButtonType == PartButtonType.Slider
 				&& Bpsim.Parts.Gameplay.PartGameplayManager.Instance?.Find(partButtonEvent.Part) is Bpsim.Parts.Gameplay.UmbrellaBehavior umbrella)
@@ -29,7 +36,17 @@ namespace Bpsim.Parts.Simulation
 				if (manager == null) return;
 				EntityManager entityManager = manager.System.EntityManager;
 				Entity part = partButtonEvent.Part;
-				if (entityManager.Exists(part) && entityManager.HasComponent<PartTypeValue>(part)
+				if (entityManager.Exists(part) && entityManager.HasComponent<MechanicalGate>(part))
+				{
+					if (entityManager.GetComponentData<PartTypeValue>(part).BaseIndex != 4) return;
+					MechanicalGate gate = entityManager.GetComponentData<MechanicalGate>(part);
+					float length = math.clamp(partButtonEvent.SliderValue, 0.1f, 8f);
+					if (gate.TargetLength == length) return;
+					gate.TargetLength = length;
+					if (gate.Enabled) gate.SetController(gate.Value, length);
+					entityManager.SetComponentData(part, gate);
+				}
+				else if (entityManager.Exists(part) && entityManager.HasComponent<PartTypeValue>(part)
 					&& entityManager.GetComponentData<PartTypeValue>(part).Type == PartType.ElectricalPart
 					&& entityManager.HasComponent<CircuitPart>(part))
 				{
@@ -82,14 +99,22 @@ namespace Bpsim.Parts.Simulation
 
 		public static void ProcessTouch(Reference<PartSimulatorUnmanaged> simulator, Vector2 position)
 		{
-			float3 @float = SceneCamera.Instance.Camera.ScreenToWorldPoint(position);
+			Camera camera = SceneCamera.Instance.Camera;
+			var ray = camera.ScreenPointToRay(position);
+			if (!new UnityEngine.Plane(Vector3.forward, Vector3.zero).Raycast(ray, out float depth)) return;
+			float2 point = ((float3)ray.GetPoint(depth)).xy;
 			EntityManager entityManager = PartManager.Instance.System.EntityManager;
 			foreach (Entity part in simulator.Value.Parts)
 			{
-				if (math.distancesq(entityManager.GetComponentData<LocalTransform>(part).Position.xy, @float.xy) < 0.5f)
-				{
-					ProcessTouch(part);
-				}
+				if (!entityManager.Exists(part) || !entityManager.HasComponent<LocalTransform>(part)) continue;
+				float2 center = entityManager.GetComponentData<LocalTransform>(part).Position.xy;
+				if (entityManager.HasComponent<PhysicsVelocity>(part))
+					center -= entityManager.GetComponentData<PhysicsVelocity>(part).Linear.xy * Time.deltaTime;
+				if (math.distancesq(center, point) > 0.25f) continue;
+				PartAspect aspect = entityManager.GetAspect<PartAspect>(part);
+				if (aspect.ContainedPart != Entity.Null || !BasePart.IsTriggerable(aspect)) continue;
+				ProcessTouch(part);
+				break;
 			}
 		}
 

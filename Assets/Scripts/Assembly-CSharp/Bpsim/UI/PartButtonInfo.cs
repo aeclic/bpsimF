@@ -13,6 +13,8 @@ namespace Bpsim.UI
 
 		public int PartIndex;
 
+		public int DirectionRotation;
+
 		public int ComponentIndex;
 
 		public int ComponentRank;
@@ -28,6 +30,7 @@ namespace Bpsim.UI
 			ButtonIndex = buttonIndex;
 			PartType = partType;
 			PartIndex = partIndex;
+			DirectionRotation = 0;
 			ComponentIndex = componentIndex;
 			ComponentRank = componentRank;
 		}
@@ -45,14 +48,14 @@ namespace Bpsim.UI
 		{
 			if (ButtonType == other.ButtonType && ButtonIndex == other.ButtonIndex && PartType == other.PartType && PartIndex == other.PartIndex)
 			{
-				return ComponentRank == other.ComponentRank;
+				return DirectionRotation == other.DirectionRotation && ComponentRank == other.ComponentRank;
 			}
 			return false;
 		}
 
 		public override int GetHashCode()
 		{
-			return HashCode.Combine(ButtonType, ButtonIndex, PartType, PartIndex, ComponentRank);
+			return HashCode.Combine(ButtonType, ButtonIndex, PartType, PartIndex, DirectionRotation, ComponentRank);
 		}
 
 		public static bool operator ==(PartButtonInfo left, PartButtonInfo right)

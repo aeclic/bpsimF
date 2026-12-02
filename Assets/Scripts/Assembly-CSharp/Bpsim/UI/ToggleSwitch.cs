@@ -1,5 +1,5 @@
 using System;
-using Cysharp.Threading.Tasks;
+using System.Collections;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Events;
@@ -33,6 +33,8 @@ namespace Bpsim.UI
 		private Color m_disabledColor;
 
 		private ToggleEvent m_onValueChanged = new ToggleEvent();
+		private Coroutine m_animation;
+		private float m_visualProgress;
 
 		private bool m_birthCaptured;
 		private Color m_birthEnabled, m_birthDisabled, m_birthBorder, m_birthBackground, m_birthEllipse;
@@ -72,6 +74,7 @@ namespace Bpsim.UI
 
 		protected override void OnDisable()
 		{
+			StopAnimation();
 			base.OnDisable();
 		}
 
@@ -141,16 +144,36 @@ namespace Bpsim.UI
 
 		private void PlayEffect(bool instant)
 		{
-			ResolveVisualReferences();
-			float duration = (instant ? 0f : 0.2f);
-			if (m_isOn)
+			StopAnimation();
+			if (!isActiveAndEnabled) return;
+			float target = m_isOn ? 1f : 0f;
+			if (instant || Mathf.Approximately(m_visualProgress, target))
 			{
-				UIExtensions.PlayLinearAnimation(0f, 1f, duration, ignoreTimeScale: true, PlayAnimation).Forget();
+				PlayAnimation(target);
+				return;
 			}
-			else
+			m_animation = StartCoroutine(AnimateTo(target));
+		}
+
+		private void StopAnimation()
+		{
+			if (m_animation == null) return;
+			StopCoroutine(m_animation);
+			m_animation = null;
+		}
+
+		private IEnumerator AnimateTo(float target)
+		{
+			const float duration = 0.2f;
+			float start = m_visualProgress;
+			float startTime = Time.unscaledTime;
+			while (Time.unscaledTime - startTime < duration)
 			{
-				UIExtensions.PlayLinearAnimation(1f, 0f, duration, ignoreTimeScale: true, PlayAnimation).Forget();
+				PlayAnimation(Mathf.Lerp(start, target, (Time.unscaledTime - startTime) / duration));
+				yield return null;
 			}
+			PlayAnimation(target);
+			m_animation = null;
 		}
 
 		private void ResolveVisualReferences()
@@ -167,8 +190,7 @@ namespace Bpsim.UI
 
 		private void PlayAnimation(float t)
 		{
-			// A binding can outlive a dynamically rebuilt settings row. The animation task
-			// may then run one more frame after its graphics have been destroyed.
+			m_visualProgress = t;
 			if (!isActiveAndEnabled || m_background == null || m_ellipse == null
 				|| !m_background.isActiveAndEnabled || !m_ellipse.isActiveAndEnabled)
 			{

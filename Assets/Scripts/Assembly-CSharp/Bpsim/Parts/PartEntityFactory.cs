@@ -32,12 +32,30 @@ namespace Bpsim.Parts
 		{
 			Entity entity = context.EntityManager.CreateEntity();
 			context.EntityManager.SetName(entity, gameObject.name);
-			CreateComponents(context, gameObject.GetComponents<Component>(), entity);
+			Component[] components = gameObject.GetComponents<Component>();
+			bool autoTube = gameObject.GetComponent<ManagedPart>()?.TypeInfo == new PartTypeInfo(PartType.JetEngine, 3);
+			foreach (Component component in components)
+				if (!autoTube || (component is not Renderer && component is not SpriteBase))
+					CreateComponent(context, component, entity);
 			if (prefab)
 			{
 				context.EntityManager.AddComponent<Prefab>(entity);
 			}
 			context.EntityManager.AddBuffer<LinkedEntityGroup>(entity).Add(entity);
+			if (autoTube)
+			{
+				Entity visual = context.EntityManager.CreateEntity();
+				context.EntityManager.SetName(visual, "TubeVisual");
+				context.EntityManager.AddComponentData(visual, new Parent { Value = entity });
+				context.EntityManager.AddComponentData(visual, LocalTransform.Identity);
+				context.EntityManager.AddComponentData(visual, new LocalToWorld { Value = float4x4.identity });
+				context.EntityManager.AddComponent<FuelTubeVisual>(visual);
+				if (prefab) context.EntityManager.AddComponent<Prefab>(visual);
+				foreach (Component component in components)
+					if (component is Renderer || component is SpriteBase)
+						CreateComponent(context, component, visual);
+				context.EntityManager.GetBuffer<LinkedEntityGroup>(entity).Add(visual);
+			}
 			// 部件根实体要挂 PropagateLocalToWorld：自由缩放写在根的 PostTransformScale 上，
 			// 而 Unity.Transforms 默认的子物体路径只认 WorldTransform 的「等比」Scale，
 			// 非等比缩放会被整个丢掉（LocalToWorldSystem.ChildLocalToWorldFromTransformData）。
@@ -184,7 +202,9 @@ namespace Bpsim.Parts
 
 		public static Entity CreateChild(Context context, GameObject gameObject, Entity rootEntity, Entity parentEntity, bool prefab)
 		{
-			if (gameObject.name == "Foreground")
+			PartTypeInfo rootType = context.EntityManager.GetComponentData<PartTypeValue>(rootEntity).BaseValue;
+			bool coloredFrame = rootType.BelongsTo(BasePart.ColoredFrames, BasePart.TransparentFrames);
+			if (gameObject.name == "Foreground" && !coloredFrame)
 			{
 				return Entity.Null;
 			}
@@ -196,10 +216,16 @@ namespace Bpsim.Parts
 			});
 			context.EntityManager.GetBuffer<LinkedEntityGroup>(rootEntity).Add(entity);
 			CreateChildMarker(context, gameObject.name, entity);
-			PartTypeInfo rootType = context.EntityManager.GetComponentData<PartTypeValue>(rootEntity).BaseValue;
 			bool hingeHalf = parentEntity == rootEntity && rootType.BelongsTo(BasePart.HingePlates)
 				&& (gameObject.name == "Plate1" || gameObject.name == "Plate2");
 			CreateComponents(context, gameObject.GetComponents<Component>(), entity, hingeHalf);
+			if (coloredFrame && (gameObject.name == "Foreground" || gameObject.name == "Background"))
+			{
+				context.EntityManager.AddComponentData(entity, new ColoredFrameLayer
+				{
+					Opacity = gameObject.name == "Foreground" ? 0.4f : 0.7f
+				});
+			}
 			if (hingeHalf)
 			{
 				EntityManager manager = context.EntityManager;
@@ -602,11 +628,8 @@ namespace Bpsim.Parts
 			}
 			else if (partTypeInfo.PartType == PartType.JetEngine)
 			{
-				// 燃料管是 JetEngine 组的皮肤（BPSS _03/_04/_06_SET = FuelTube.cs），那一份
-				// prefab 把贴图挂在部件根上（没有独立的 TubeVisual 子物体），所以标记也加在根上：
-				// 阀门开合换图时 FuelTubeBehavior → SetFuelTubeSprite 找的就是「带
-				// FuelTubeVisual + SpriteID」的实体。索引 2/3/5 之外的皮肤不是管，不加。
-				if (partTypeInfo.PartIndex == 2 || partTypeInfo.PartIndex == 3 || partTypeInfo.PartIndex == 5)
+				// 直管和阀门的贴图在根节点。自动管的子节点可以独立旋转。
+				if (partTypeInfo.PartIndex == 2 || partTypeInfo.PartIndex == 5)
 				{
 					context.EntityManager.AddComponentData(entity, default(FuelTubeVisual));
 				}

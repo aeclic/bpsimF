@@ -27,21 +27,31 @@ namespace Bpsim
 			}
 			PartScene activeScene = PartManager.Instance.ActiveScene;
 			bool gridEnabled = activeScene.GridEnabled;
+			RenderTexture previousTarget = camera.targetTexture;
+			RenderTexture previousActive = RenderTexture.active;
+			RenderTexture target = RenderTexture.GetTemporary(width, height, 24);
+			Texture2D texture = null;
 			activeScene.GridEnabled = false;
 			try
 			{
-				RenderTexture active = (camera.targetTexture = new RenderTexture(width, height, 0));
+				camera.targetTexture = target;
 				camera.Render();
-				RenderTexture.active = active;
-				Texture2D texture2D = new Texture2D(width, height);
-				texture2D.ReadPixels(new Rect(0f, 0f, width, height), 0, 0);
-				texture2D.Apply();
-				RenderTexture.active = null;
-				return texture2D;
+				RenderTexture.active = target;
+				texture = new Texture2D(width, height, TextureFormat.RGB24, false);
+				texture.ReadPixels(new Rect(0f, 0f, width, height), 0, 0);
+				texture.Apply(false, false);
+				return texture;
+			}
+			catch
+			{
+				if (texture != null) UnityEngine.Object.Destroy(texture);
+				throw;
 			}
 			finally
 			{
-				camera.targetTexture = null;
+				camera.targetTexture = previousTarget;
+				RenderTexture.active = previousActive;
+				RenderTexture.ReleaseTemporary(target);
 				activeScene.GridEnabled = gridEnabled;
 			}
 		}

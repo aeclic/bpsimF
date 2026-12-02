@@ -12,6 +12,30 @@ namespace Bpsim.Parts
 		internal const float ContactTolerance = 0.003f;
 		private const float CastLift = 0.02f;
 
+		internal static float2 GetCameraTarget(PartScene scene)
+		{
+			ref PartSceneUnmanaged build = ref scene.Unmanaged;
+			EntityManager manager = build.EntityManager;
+			Entity pig = build.FindLastPart(PartType.Pig);
+			if (pig != Entity.Null) return GetPosition(pig);
+
+			float2 min = new float2(float.PositiveInfinity);
+			float2 max = new float2(float.NegativeInfinity);
+			foreach (Entity part in build.Parts)
+			{
+				float2 position = GetPosition(part);
+				min = math.min(min, position);
+				max = math.max(max, position);
+			}
+			return (min + max) * 0.5f;
+
+			float2 GetPosition(Entity part)
+			{
+				PartTransform transform = manager.GetComponentData<PartTransform>(part);
+				return new float2(transform.X, transform.Y) + scene.Unmanaged.GetPartFreeTransform(part).Offset;
+			}
+		}
+
 		// One vertical offset for the entire vehicle. The highest contact among its
 		// parts stops the drop, including contacts away from the vehicle's centre.
 		internal static bool TryGetOffset(PartScene scene, IReadOnlyList<BlobAssetReference<Collider>> terrain, out float offset)

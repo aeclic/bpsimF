@@ -5,6 +5,7 @@ using Bpsim.Rendering;
 using Unity.Entities;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 namespace Bpsim.UI
@@ -196,9 +197,9 @@ namespace Bpsim.UI
 			{
 				return false;
 			}
-			m_upTriggerButton ??= CreateSubButton("UpTriggerButton", "SliderButton_UpTrigger_Sprite");
-			m_downTriggerButton ??= CreateSubButton("DownTriggerButton", "SliderButton_DownTrigger_Sprite");
-			m_resetTriggerButton ??= CreateSubButton("ResetTriggerButton", "SliderButton_ResetTrigger_Sprite");
+			m_upTriggerButton ??= CreateSubButton("UpTriggerButton");
+			m_downTriggerButton ??= CreateSubButton("DownTriggerButton");
+			m_resetTriggerButton ??= CreateSubButton("ResetTriggerButton");
 			if (m_upTriggerButton == null || m_downTriggerButton == null || m_resetTriggerButton == null)
 			{
 				return false;
@@ -222,7 +223,7 @@ namespace Bpsim.UI
 			return true;
 		}
 
-		private PartTriggerButton CreateSubButton(string name, string spriteName)
+		private PartTriggerButton CreateSubButton(string name)
 		{
 			GameObject obj = UnityEngine.Object.Instantiate(PartButtonList.Instance.TriggerButtonPrefab);
 			obj.name = name;
@@ -251,9 +252,9 @@ namespace Bpsim.UI
 			{
 				return false;
 			}
-			return TrySetSubButtonSprite(m_upTriggerButton, "SliderButton_UpTrigger_Sprite", texture)
-				&& TrySetSubButtonSprite(m_downTriggerButton, "SliderButton_DownTrigger_Sprite", texture)
-				&& TrySetSubButtonSprite(m_resetTriggerButton, "SliderButton_ResetTrigger_Sprite", texture);
+			return TrySetSubButtonSprite(m_upTriggerButton, "PartButton_SliderButton_UpTrigger", texture)
+				&& TrySetSubButtonSprite(m_downTriggerButton, "PartButton_SliderButton_DownTrigger", texture)
+				&& TrySetSubButtonSprite(m_resetTriggerButton, "PartButton_SliderButton_ResetTrigger", texture);
 		}
 
 		private static bool TrySetSubButtonSprite(PartTriggerButton button, string spriteName, Texture texture)
@@ -385,7 +386,7 @@ namespace Bpsim.UI
 			{
 				if (part != Entity.Null)
 				{
-					PartSimulation.SendButtonEvent(PartButtonEvent.CreateSliderEvent(part, Value));
+					PartSimulation.SendButtonEvent(PartButtonEvent.CreateSliderEvent(part, Value, Info.ButtonIndex));
 				}
 			}
 		}
@@ -472,14 +473,14 @@ namespace Bpsim.UI
 			OnTriggered();
 		}
 
-		private void UpdateTimer(ref Timer timer, bool pressed, KeyCode keyCode, out int result)
+		private void UpdateTimer(ref Timer timer, bool pressed, out int result)
 		{
 			if (m_expandProgress != 0f)
 			{
 				result = 0;
 				timer.State = 0;
 			}
-			else if (pressed || (m_buttonList.SelectedButton == this && Input.GetKey(keyCode)))
+			else if (pressed)
 			{
 				result = 0;
 				float time = Time.time;
@@ -522,8 +523,11 @@ namespace Bpsim.UI
 			}
 			bool flag = m_upTimer.Enabled;
 			bool flag2 = m_downTimer.Enabled;
-			UpdateTimer(ref m_upTimer, IsPressed(m_upButton) || IsPressed(m_upTriggerButton.Button), KeyCode.UpArrow, out var result);
-			UpdateTimer(ref m_downTimer, IsPressed(m_downButton) || IsPressed(m_downTriggerButton.Button), KeyCode.DownArrow, out var result2);
+			Keyboard keyboard = m_buttonList.SelectedButton == this ? PartButtonList.ControlKeyboard : null;
+			UpdateTimer(ref m_upTimer, IsPressed(m_upButton) || IsPressed(m_upTriggerButton.Button)
+				|| keyboard?.upArrowKey.isPressed == true, out var result);
+			UpdateTimer(ref m_downTimer, IsPressed(m_downButton) || IsPressed(m_downTriggerButton.Button)
+				|| keyboard?.downArrowKey.isPressed == true, out var result2);
 			if (result != 0)
 			{
 				Increase(result);

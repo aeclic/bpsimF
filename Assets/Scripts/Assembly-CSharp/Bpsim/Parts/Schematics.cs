@@ -46,6 +46,12 @@ namespace Bpsim.Parts
 
 			public bool RemoteLink;
 
+			public bool HasJetSettings;
+
+			public float JetForce;
+
+			public float JetAngle;
+
 			internal FixedList64Bytes<int3> RemoteTargets;
 
 			public string RemoteCells
@@ -75,6 +81,9 @@ namespace Bpsim.Parts
 				FrameShape = global::Bpsim.Parts.FrameShape.Clamp(frameShape);
 				DrawLayer = Math.Max(-PartFreeTransform.MaxDrawLayer, Math.Min(PartFreeTransform.MaxDrawLayer, drawLayer));
 				RemoteLink = false;
+				HasJetSettings = false;
+				JetForce = 0f;
+				JetAngle = 0f;
 				RemoteTargets = default;
 				OffsetX = offsetX;
 				OffsetY = offsetY;
@@ -99,22 +108,36 @@ namespace Bpsim.Parts
 
 			public Unit WithPartType(int type, int index)
 			{
-				return new Unit(X, Y, type, index, Rotation, Flipped, OffsetX, OffsetY, RotationDegrees, ScaleX, ScaleY, Layer, FrameShape, DrawLayer) { RemoteLink = RemoteLink, RemoteTargets = RemoteTargets };
+				Unit result = this;
+				result.Type = type;
+				result.Index = index;
+				return result;
 			}
 
 			public Unit WithRotation(int rotation, bool flipped)
 			{
-				return new Unit(X, Y, Type, Index, rotation, flipped, OffsetX, OffsetY, RotationDegrees, ScaleX, ScaleY, Layer, FrameShape, DrawLayer) { RemoteLink = RemoteLink, RemoteTargets = RemoteTargets };
+				Unit result = this;
+				result.Rotation = rotation;
+				result.Flipped = flipped;
+				return result;
 			}
 
 			public Unit WithFreeTransform(float offsetX, float offsetY, float rotationDegrees, float scaleX, float scaleY)
 			{
-				return new Unit(X, Y, Type, Index, Rotation, Flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, Layer, FrameShape, DrawLayer) { RemoteLink = RemoteLink, RemoteTargets = RemoteTargets };
+				Unit result = this;
+				result.OffsetX = offsetX;
+				result.OffsetY = offsetY;
+				result.RotationDegrees = rotationDegrees;
+				result.ScaleX = scaleX;
+				result.ScaleY = scaleY;
+				return result;
 			}
 
 			public Unit WithLayer(int layer)
 			{
-				return new Unit(X, Y, Type, Index, Rotation, Flipped, OffsetX, OffsetY, RotationDegrees, ScaleX, ScaleY, layer, FrameShape, DrawLayer) { RemoteLink = RemoteLink, RemoteTargets = RemoteTargets };
+				Unit result = this;
+				result.Layer = PartBuildLayer.Clamp(layer);
+				return result;
 			}
 
 			/// <summary>旧存档/手工编辑的 JSON 没有新字段时缩放是 0，读取时统一归一到 1。</summary>
@@ -125,7 +148,8 @@ namespace Bpsim.Parts
 				float offsetX = float.IsNaN(OffsetX) || float.IsInfinity(OffsetX) ? 0f : OffsetX;
 				float offsetY = float.IsNaN(OffsetY) || float.IsInfinity(OffsetY) ? 0f : OffsetY;
 				float rotationDegrees = float.IsNaN(RotationDegrees) || float.IsInfinity(RotationDegrees) ? 0f : RotationDegrees;
-				return new Unit(X, Y, Type, Index, Rotation, Flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, Layer, FrameShape, DrawLayer) { RemoteLink = RemoteLink, RemoteTargets = RemoteTargets };
+				return new Unit(X, Y, Type, Index, Rotation, Flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, Layer, FrameShape, DrawLayer)
+				{ RemoteLink = RemoteLink, RemoteTargets = RemoteTargets, HasJetSettings = HasJetSettings, JetForce = JetForce, JetAngle = JetAngle };
 			}
 		}
 
@@ -286,6 +310,9 @@ namespace Bpsim.Parts
 			case 13:
 				// 第 13 列是整数 → bpsim 的 frameShape；是空/成员串 → BPIR 的 members。
 				return LooksLikeBpsimWideCsv(fields) ? SchematicsFormat.Csv : SchematicsFormat.BpirCsv;
+			case 12:
+				return int.TryParse(fields[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out _)
+					? SchematicsFormat.Csv : SchematicsFormat.BpirCsv;
 			case 7:
 				// 第 7 列是浮点 → bpsim 窄档的 offsetX；否则是 BPIR 的 members 串。
 				return IsFloatLiteral(fields[6]) ? SchematicsFormat.Csv : SchematicsFormat.BpirCsv;

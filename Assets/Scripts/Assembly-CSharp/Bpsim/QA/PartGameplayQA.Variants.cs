@@ -269,23 +269,25 @@ namespace Bpsim.QA
 							? math.abs(canopy.DeltaAngle) < .001f
 							: math.abs(canopy.DeltaAngle - math.radians(30f)) < .001f;
 						bool sliderSprite = spriteMap.ContainsKey(new PartButtonInfo(PartButtonType.Slider, 1, PartType.Umbrella, effectDirection, -1));
-						bool dragMapping = PartTriggerButton.UmbrellaAngleForDrag(0f, 15f) == 30f
-							&& PartTriggerButton.UmbrellaAngleForDrag(170f, 40f) == 180f
-							&& PartTriggerButton.UmbrellaAngleForDrag(-170f, -40f) == -180f;
 						// Anchors cap each velocity correction at 4, not the final velocity after joint solving.
 						bool response = (skin == 2 || skin == 4)
 							? anchorCorrection && math.length(PartVariantPhysics.Position(canopy.Part).xy) < .5f
 								&& math.all(math.isfinite(PartGameplayUtil.LinearVelocity(canopy.Part)))
 							: math.length(canopy.LastForce) > .01f;
 						int sliders = 0;
-						foreach (var slider in BasePart.GetSliderButtonInfo(aspect)) sliders++;
+						bool sliderRange = true;
+						foreach (var slider in BasePart.GetSliderButtonInfo(aspect))
+						{
+							sliders++;
+							sliderRange &= slider.Range.Min == -180f && slider.Range.Max == 180f && slider.Range.Step == 5f;
+						}
 						bool triggerButton = BasePart.IsTriggerable(aspect);
 						return VariantResult(sourceMode && response && angleApplied && triggerButton
-							&& triggerDirection == effectDirection && triggerSprite && !sliderSprite && sliders == 0 && dragMapping,
+							&& triggerDirection == effectDirection && triggerSprite && sliderSprite && sliders == (skin == 3 || skin == 5 ? 1 : 0) && sliderRange,
 							"umbrella#" + skin + " response=" + response
 							+ " angleApplied=" + angleApplied + " triggerButton=" + triggerButton + " triggerDirection=" + triggerDirection
 							+ " triggerSprite=" + triggerSprite + " sliderSprite=" + sliderSprite + anchorDetail + " sliders=" + sliders
-							+ " dragMapping=" + dragMapping + " " + canopy.Describe());
+							+ " sliderRange=" + sliderRange + " " + canopy.Describe());
 					}, .06f);
 				}
 				yield return Scenario("umbrella-fold", BuildUmbrellaScene, TriggerFirst(PartType.Umbrella,0), scene => {

@@ -13,6 +13,14 @@ namespace Bpsim
 		private const string BridgeName = "com.bpsim.documents.DocumentPicker";
 		private static bool s_pending;
 
+		internal static void ShareArchive(string fileName, byte[] bytes)
+		{
+			using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+			using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+			using var bridge = new AndroidJavaClass("com.bpsim.documents.SaveShareProvider");
+			bridge.CallStatic("share", activity, fileName, bytes);
+		}
+
 		internal static async UniTask<FileSelection> Open(bool directory, bool keepForSession)
 		{
 			string root = keepForSession ? Application.persistentDataPath : Application.temporaryCachePath;

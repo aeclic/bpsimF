@@ -353,6 +353,9 @@ namespace Bpsim.Parts.Simulation
 				if (a == Entity.Null || b == Entity.Null) return false;
 				PartAspect partA = PartAspectLookup[a];
 				PartAspect partB = PartAspectLookup[b];
+				if ((BasePart.IsBracketMountedPropulsion(partA.BaseTypeInfo) || BasePart.IsBracketMountedPropulsion(partB.BaseTypeInfo))
+					&& !partA.ExtensionData.IsConnectionSource && !partB.ExtensionData.IsConnectionSource)
+					return false;
 				int dx = partB.CoordX - partA.CoordX;
 				int dy = partB.CoordY - partA.CoordY;
 				if (dx == 0 && dy == 0) return true;
@@ -549,7 +552,7 @@ namespace Bpsim.Parts.Simulation
 			SimulationSettings simulationSettings = UserSettings.Instance.SimulationSettings;
 			PartSceneSystem system = PartManager.Instance.System;
 			EntityManager entityManager = (m_entityManager = partScene.Value.EntityManager);
-			// 超平坦场景：补一整块运动学地面（视觉地面顶边 y = -10，物理盒顶面与之对齐）。
+			// 超平坦场景的运动学地面与视觉地表对齐。
 			// 与 bpsimtaffy 的 PartSimulator.CreateSandboxGround 等价：center (0,-12,0)、
 			// size (100000,4,1)。只有 LoadEmptyScene 建的空场景带 UseFlatGround 标记，
 			// 关卡场景有自己的地形，绝不生成这块地面。
@@ -620,10 +623,11 @@ namespace Bpsim.Parts.Simulation
 					PartTypeValue typeInfo = entityManager.GetComponentData<PartTypeValue>(part);
 					PartType type = typeInfo.BaseType;
 					bool motorWheelRotor = typeInfo.Type == PartType.MotorWheel && typeInfo.Index == 9000;
-					if (type != PartType.Kicker && type != PartType.Spring && !SuspensionRuntime.IsSuspension(type)
+					bool fuelTank = typeInfo.BaseValue == new PartTypeInfo(PartType.JetEngine, 4);
+					if (type != PartType.Kicker && type != PartType.Spring && !SuspensionRuntime.IsSuspension(type) && !fuelTank
 						&& !motorWheelRotor && !typeInfo.BaseValue.BelongsTo(BasePart.BracketFrame)) continue;
 					mega = false;
-					UnityEngine.Debug.Log("[PartSimulation] 分离器/弹簧/气球/沙袋/铁支架轮/支架框需要独立刚体，本次模拟停用巨构合并（不修改设置）。");
+					UnityEngine.Debug.Log("[PartSimulation] 当前载具包含需要独立刚体的部件，本次模拟停用巨构合并。");
 					break;
 				}
 			}
@@ -726,7 +730,7 @@ namespace Bpsim.Parts.Simulation
 
 		/// <summary>
 		/// 移植自 bpsimtaffy 的 <c>PartSimulator.CreateSandboxGround</c>：一整块运动学
-		/// 物理地面。盒子 center y = -12 / 半高 2 → 顶面 y = -10，正好对齐
+		/// 物理地面的盒子顶面与
 		/// <see cref="Bpsim.SandboxMap"/> 画的灰色地面顶边。
 		/// </summary>
 		private void CreateSandboxGround(EntityManager entityManager)

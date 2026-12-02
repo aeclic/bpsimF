@@ -83,17 +83,28 @@ namespace Bpsim.Parts
 			LastMemberRows = 0;
 			Schematics schematics = new Schematics();
 			int lineNumber = 0;
+			int sectionLayer = 0;
 			string text;
 			while ((text = reader.ReadLine()) != null)
 			{
 				lineNumber++;
 				ReadOnlySpan<char> line = text.AsSpan().Trim();
+				if (line.StartsWith("#layer:".AsSpan(), StringComparison.Ordinal))
+				{
+					ReadOnlySpan<char> layerText = line.Slice(7);
+					int end = layerText.IndexOf(':');
+					if (end >= 0) layerText = layerText.Slice(0, end);
+					if (int.TryParse(layerText, NumberStyles.Integer, invariantInfo, out int layer))
+						sectionLayer = PartBuildLayer.Clamp(layer);
+					continue;
+				}
 				if (line.Length == 0 || line[0] == '#')
 				{
 					continue;
 				}
 				if (TryReadRow(line, lineNumber, invariantInfo, out Schematics.Unit unit))
 				{
+					if (sectionLayer > 0) unit.Layer = sectionLayer;
 					schematics.Units.Add(unit);
 					LastParsedRows++;
 				}
@@ -193,6 +204,11 @@ namespace Bpsim.Parts
 				Append(builder).Append("@remoteLink=1");
 				if (unit.RemoteTargets.Length != 0) Append(builder).Append("@remoteCells=").Append(unit.RemoteCells);
 			}
+			if (unit.HasJetSettings)
+			{
+				Append(builder).Append("@jetForce=").Append(Format(unit.JetForce, provider));
+				Append(builder).Append("@jetAngle=").Append(Format(unit.JetAngle, provider));
+			}
 			return builder.ToString();
 		}
 
@@ -257,7 +273,7 @@ namespace Bpsim.Parts
 				return false;
 			}
 			bool flipped = flippedValue != 0;
-			bool narrowWithMembers = columnCount > 6 && Field(line, separators, columnCount, 6).IndexOf('=') >= 0;
+			bool narrowWithMembers = columnCount > 6 && HasMemberSeparator(Field(line, separators, columnCount, 6));
 			float sizeMultiplier = !narrowWithMembers && columnCount > 9 && float.TryParse(Field(line, separators, columnCount, 9), NumberStyles.Float, provider, out float size) && size > 0f && !float.IsInfinity(size) ? size : 1f;
 			float offsetX = 0f;
 			float offsetY = 0f;
@@ -268,6 +284,7 @@ namespace Bpsim.Parts
 			ReadOnlySpan<char> members = ReadMembersField(line, separators, columnCount, lastSeparator, lineNumber, provider, out int layer);
 			PartTypeInfo info = new PartTypeInfo((PartType)type, index);
 			Schematics.Unit extras = default;
+			extras.JetForce = PartJetSettings.DefaultForce;
 			float wheelScale = 0f;
 			if (!members.IsEmpty)
 			{
@@ -300,7 +317,10 @@ namespace Bpsim.Parts
 			unit = new Schematics.Unit(x, y, type, index, rotation, flipped, offsetX, offsetY, rotationDegrees, stretchX * sizeMultiplier, stretchY * sizeMultiplier, layer, frameShape, extras.DrawLayer)
 			{
 				RemoteLink = extras.RemoteLink,
-				RemoteTargets = extras.RemoteTargets
+				RemoteTargets = extras.RemoteTargets,
+				HasJetSettings = extras.HasJetSettings,
+				JetForce = extras.JetForce,
+				JetAngle = extras.JetAngle
 			}.Normalized();
 			return true;
 		}
@@ -405,7 +425,7 @@ namespace Bpsim.Parts
 		private ReadOnlySpan<char> ReadMembersField(ReadOnlySpan<char> line, ReadOnlySpan<int> separators, int columnCount, int lastSeparator, int lineNumber, IFormatProvider provider, out int layer)
 		{
 			layer = PartBuildLayer.MinLayer;
-			if (columnCount == 7 || (columnCount > 7 && Field(line, separators, columnCount, 6).IndexOf('=') >= 0))
+			if (columnCount == 7 || (columnCount > 7 && HasMemberSeparator(Field(line, separators, columnCount, 6))))
 				return line.Slice(separators[5] + 1);
 			if (columnCount < 13) return default;
 			if (columnCount == 13) return Field(line, separators, columnCount, 12);
@@ -422,8 +442,11 @@ namespace Bpsim.Parts
 			return Field(line, separators, columnCount, 12);
 		}
 
+		private static bool HasMemberSeparator(ReadOnlySpan<char> field) => field.IndexOfAny('=', ':') >= 0;
+
 		private void ReadMembers(string members, int lineNumber, IFormatProvider provider, PartTypeInfo info, ref float offsetX, ref float offsetY, ref float rotationDegrees, ref float stretchX, ref float stretchY, ref int frameShape, ref float wheelScale, ref Schematics.Unit extras)
 		{
+			float scaleMultiplier = 1f;
 			string[] entries = members.Split(';');
 			for (int i = 0; i < entries.Length; i++)
 			{
@@ -432,7 +455,7 @@ namespace Bpsim.Parts
 				{
 					continue;
 				}
-				int separator = entry.IndexOf('=');
+				int separator = entry.AsSpan().IndexOfAny('=', ':');
 				if (separator <= 0 || separator >= entry.Length - 1)
 				{
 					Warn($"第 {lineNumber} 行：无效的成员参数 \"{entry}\"，已忽略");
@@ -443,19 +466,27 @@ namespace Bpsim.Parts
 				switch (key)
 				{
 				case "@offX":
+				case "PartOffsetX":
 					offsetX = Clamp(TryFloat(raw, provider, out float ox, key, lineNumber) ? ox : 0f, -1e9f, 1e9f);
 					break;
 				case "@offY":
+				case "PartOffsetY":
 					offsetY = Clamp(TryFloat(raw, provider, out float oy, key, lineNumber) ? oy : 0f, -1e9f, 1e9f);
 					break;
 				case "@rotZ":
+				case "@fineAngle":
 					rotationDegrees = TryFloat(raw, provider, out float rz, key, lineNumber) ? Mathf.DeltaAngle(0f, rz) : 0f;
 					break;
 				case "@stretchX":
+				case "PartScaleX":
 					stretchX = TryFloat(raw, provider, out float sx, key, lineNumber) ? sx : 1f;
 					break;
 				case "@stretchY":
+				case "PartScaleY":
 					stretchY = TryFloat(raw, provider, out float sy, key, lineNumber) ? sy : 1f;
+					break;
+				case "PartScale":
+					scaleMultiplier = TryFloat(raw, provider, out float size, key, lineNumber) ? size : 1f;
 					break;
 				case "@shape":
 					frameShape = ParseFrameShape(raw, lineNumber);
@@ -465,6 +496,12 @@ namespace Bpsim.Parts
 					break;
 				case "@wheelScale" when info == BasePart.OffRoadWheel:
 					if (TryFloat(raw, provider, out float scale, key, lineNumber)) wheelScale = Math.Max(PartFreeTransform.MinScale, scale);
+					break;
+				case "@jetForce":
+					extras.HasJetSettings |= TryFloat(raw, provider, out extras.JetForce, key, lineNumber);
+					break;
+				case "@jetAngle":
+					extras.HasJetSettings |= TryFloat(raw, provider, out extras.JetAngle, key, lineNumber);
 					break;
 				case "@remoteLink":
 					extras.RemoteLink = TryFloat(raw, provider, out float enabled, key, lineNumber) && enabled != 0f;
@@ -478,6 +515,8 @@ namespace Bpsim.Parts
 					break;
 				}
 			}
+			stretchX *= scaleMultiplier;
+			stretchY *= scaleMultiplier;
 			if (!FrameShape.Supports(info) && frameShape != 0)
 			{
 				Warn($"第 {lineNumber} 行：@shape={frameShape} 但 {info.PartType}[{info.PartIndex}] 不是容器框，形状已忽略");

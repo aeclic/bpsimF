@@ -293,17 +293,25 @@ namespace Bpsim.UI
 		public void PlaceOnGround()
 		{
 			PartScene scene = ActiveScene();
-			if (!CanPlaceSceneOnGround(scene)
-				|| !PartGroundPlacement.TryGetOffset(scene, LevelManager.Instance?.Current?.Colliders, out float offset)
-				|| math.abs(offset) <= PartGroundPlacement.ContactTolerance)
-			{
-				return;
-			}
+			if (!CanPlaceSceneOnGround(scene)) return;
 
 			CancelDrag(false);
 			CancelGizmo(false);
+			if (!PartGroundPlacement.TryGetOffset(scene, LevelManager.Instance?.Current?.Colliders, out float offset)) return;
+			bool snapToGrid = !scene.GridlessEnabled;
+			if (snapToGrid) offset = math.ceil(offset - PartGroundPlacement.ContactTolerance);
+			if (math.abs(offset) <= PartGroundPlacement.ContactTolerance) return;
+
 			m_history.Record(scene, "将载具移到地面");
-			scene.Unmanaged.TryTranslateAllPartsFree(new float2(0f, offset));
+			if (snapToGrid)
+			{
+				scene.Unmanaged.TranslateAllPartRows((int)offset);
+			}
+			else
+			{
+				scene.Unmanaged.TryTranslateAllPartsFree(new float2(0f, offset));
+			}
+			SceneCamera.Instance?.MoveTo(PartGroundPlacement.GetCameraTarget(scene));
 			NotifyStateChanged();
 		}
 

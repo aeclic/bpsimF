@@ -26,22 +26,31 @@ namespace Bpsim.Parts
 
 			public BufferTypeHandle<LinkedEntityGroup> __linkedEntityGroupTypeHandle;
 
+			[ReadOnly] public ComponentLookup<ColoredFrameLayer> Layers;
+			[ReadOnly] public ComponentLookup<ContainedPart> Contained;
+			[ReadOnly] public ComponentLookup<PartTypeValue> Types;
+
 			[MethodImpl(MethodImplOptions.AggressiveInlining)]
 			private void OriginalLambdaBody([NoAlias] ref ColoredFrame coloredFrame, DynamicBuffer<LinkedEntityGroup> linkedEntityGroup)
 			{
-				if (!coloredFrame.HasChanged)
+				Entity root = linkedEntityGroup[0].Value;
+				bool hide = Contained.TryGetComponent(root, out ContainedPart contained)
+					&& Types.TryGetComponent(contained.Value, out PartTypeValue enclosed)
+					&& (enclosed.BaseValue.BelongsTo(BasePart.WoodenBox) || enclosed.BaseValue.BelongsTo(BasePart.MetalBox));
+				if (!coloredFrame.HasChanged && hide == coloredFrame.HiddenByBox)
 				{
 					return;
 				}
 				coloredFrame.HasChanged = false;
+				coloredFrame.HiddenByBox = hide;
 				float4 color = coloredFrame.Color;
+				bool noOutline = Types[root].BaseValue.PartIndex == 133;
 				foreach (Entity item in linkedEntityGroup.Reinterpret<Entity>())
 				{
+					if (!materialColorLookup.HasComponent(item)) continue;
 					ref MaterialColor valueRW = ref materialColorLookup.GetRefRW(item, isReadOnly: false).ValueRW;
-					// Opaque colored frames must not inherit a stale prefab alpha.  The
-					// palette color is the source of truth. Transparent frames keep their
-					// animated alpha because their glass fill changes at runtime.
-					float w = color.w;
+					float opacity = Layers.TryGetComponent(item, out ColoredFrameLayer layer) ? layer.Opacity : (noOutline ? 0f : 1f);
+					float w = hide ? 0f : color.w * opacity;
 					valueRW.Value = new float4(color.xyz, w);
 				}
 			}
@@ -131,15 +140,14 @@ namespace Bpsim.Parts
 				float4 value2 = new float4(1f, 0f, 0f, 0f);
 				if (ownsItsColor)
 				{
-					// A top-level colored frame is its own colour source.  This query used to exclude
-					// entities that own a ColoredFrame, so a frame sitting on its own never had its
-					// (1,1) is the shader's explicit texture-multiply mode for a frame's own artwork.
+					// Texture-multiply mode preserves the frame artwork while applying its palette.
 					value2 = new float4(1f, 1f, 0f, 0f);
 				}
 				else if (partContainer != Entity.Null && __Bpsim_Parts_ColoredFrame_ComponentLookup.HasComponent(partContainer))
 				{
 					value = (Vector4)__Bpsim_Parts_ColoredFrame_ComponentLookup[partContainer].Color;
-					// Keep enclosed parts on their texture path so their artwork remains visible.
+					// The frame's alpha belongs to its glass layers. Preserve the artwork inside it.
+					value.w = 1f;
 					value2 = new float4(1f, 0f, 0f, 0f);
 				}
 				foreach (Entity item in linkedEntityGroup.Reinterpret<Entity>())
@@ -262,6 +270,9 @@ namespace Bpsim.Parts
 			return InternalCompilerInterface.JobChunkInterface.ScheduleParallel(new ColoredFrameSystem_646686E9_LambdaJob_0_Job
 			{
 				materialColorLookup = materialColorLookup,
+				Layers = GetComponentLookup<ColoredFrameLayer>(isReadOnly: true),
+				Contained = GetComponentLookup<ContainedPart>(isReadOnly: true),
+				Types = GetComponentLookup<PartTypeValue>(isReadOnly: true),
 				__coloredFrameTypeHandle = __Bpsim_Parts_ColoredFrame_RW_ComponentTypeHandle,
 				__linkedEntityGroupTypeHandle = __Unity_Entities_LinkedEntityGroup_RO_BufferTypeHandle
 			}, __query_1982409865_0, __inputDependency);

@@ -6,6 +6,8 @@ using Bpsim.Parts.Simulation;
 using Bpsim.Rendering;
 using Unity.Entities;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 namespace Bpsim.UI
@@ -58,6 +60,11 @@ namespace Bpsim.UI
 				if (partIndex > partIndex2)
 				{
 					return 1;
+				}
+				int directionOrder = x.Info.DirectionRotation.CompareTo(y.Info.DirectionRotation);
+				if (directionOrder != 0)
+				{
+					return directionOrder;
 				}
 				int buttonIndex = x.Info.ButtonIndex;
 				int buttonIndex2 = y.Info.ButtonIndex;
@@ -228,6 +235,8 @@ namespace Bpsim.UI
 			AddVariantButtons(PartType.Gearbox, 6, "PartButton_Gearbox");
 			// 机械闸门 0-4（BPSS MechanicalGate1-5）。
 			AddVariantButtons(PartType.MechanicalPart, 5, "PartButton_MechanicalGate");
+			map[new PartButtonInfo(PartButtonType.Slider, 1, PartType.MechanicalPart, 4, -1)] =
+				map[GetButtonInfo(PartType.MechanicalPart, 4)];
 			// 沙袋三档共用一个图标（BPSS 里沙袋贴图一致，只有配重数量不同）。
 			AddVariantButtons(PartType.Sandbag, 6, "PartButton_Sandbag");
 			AddVariantButtons(PartType.Sandbag2, 4, "PartButton_Sandbag");
@@ -236,12 +245,12 @@ namespace Bpsim.UI
 			AddVariantButtons(PartType.Rope, 4, "PartButton_Rope");
 			// 喷气引擎组里混着燃料件（见 PartType 注释）：0/1 是引擎，2/3/5 是燃料管
 			// （只有 5 阀门可点），4 是燃料箱。贴图按外观分派，别让燃料管顶着引擎图标。
-			AddSingleButton(texture, PartType.JetEngine, 0, "PartButton_JetEngine");
-			AddSingleButton(texture, PartType.JetEngine, 1, "PartButton_JetEngine");
-			AddSingleButton(texture, PartType.JetEngine, 2, "PartButton_ValveFuelTube");
-			AddSingleButton(texture, PartType.JetEngine, 3, "PartButton_ValveFuelTube");
-			AddSingleButton(texture, PartType.JetEngine, 4, "PartButton_Vcc");
-			AddSingleButton(texture, PartType.JetEngine, 5, "PartButton_ValveFuelTube");
+			AddSingleButton(texture, PartType.JetEngine, -1, "PartButton_JetEngineAll");
+			ButtonSpriteInfo jet = BuildSpriteInfo(texture, "PartButton_JetEngine");
+			map.Add(new PartButtonInfo(PartButtonType.Trigger, 1, PartType.JetEngine, -1, -1), jet);
+			map.Add(new PartButtonInfo(PartButtonType.Slider, 2, PartType.JetEngine, -1, -1), jet);
+			map.Add(new PartButtonInfo(PartButtonType.Slider, 3, PartType.JetEngine, -1, -1), jet);
+			map.Add(new PartButtonInfo(PartButtonType.Trigger, 4, PartType.JetEngine, -1, -1), BuildSpriteInfo(texture, "PartButton_ValveFuelTube"));
 			// 特殊蛋 1-5 与普通蛋 0 共用蛋图标（BPSS Egg / AlienEgg 同一张）。
 			AddVariantButtons(PartType.Egg, 6, "PartButton_Egg");
 			// 电路件里只有 4/5/21 可点：4 Switch、5 SPDT Switch、21 Vcc。
@@ -253,13 +262,14 @@ namespace Bpsim.UI
 			AddSingleButton(texture, PartType.EngineSmall, 0, "PartButton_Engine");
 			AddSingleButton(texture, PartType.EngineBig, 0, "PartButton_Engine");
 			AddVariantButtons(PartType.SpotLight, 4, "PartButton_SpotLight");
-			AddVariantButtons(PartType.SpringBoxingGlove, 5, "PartButton_SpringBoxingGlove");
+			AddVariantButtons(PartType.SpringBoxingGlove, 5, "PartButton_SpringBoxingGlove", Quaternion.Euler(0f, 0f, 90f));
 			AddVariantButtons(PartType.Umbrella, 7, "PartButton_Umbrella");
 			ButtonSpriteInfo umbrellaSprite = map[GetButtonInfo(PartType.Umbrella, 0)];
 			for (int direction = 0; direction < 4; direction++)
 			{
 				umbrellaSprite.Rotation = Quaternion.AngleAxis(90f * (direction - 1), Vector3.forward);
 				map[GetButtonInfo(PartType.Umbrella, direction)] = umbrellaSprite;
+				map[new PartButtonInfo(PartButtonType.Slider, 1, PartType.Umbrella, direction, -1)] = umbrellaSprite;
 			}
 			for (int direction = 0; direction < 8; direction++)
 			{
@@ -282,11 +292,12 @@ namespace Bpsim.UI
 			AddVariantButtons(PartType.Tailplane, 4, "PartButton_WoodenTail");
 			AddVariantButtons(PartType.MetalWing, 4, "PartButton_MetalWing");
 			AddVariantButtons(PartType.MetalTail, 4, "PartButton_MetalTail");
-			void AddVariantButtons(PartType partType, int count, string spriteName)
+			void AddVariantButtons(PartType partType, int count, string spriteName, Quaternion? rotation = null)
 			{
+				ButtonSpriteInfo sprite = BuildSpriteInfo(texture, spriteName, rotation ?? Quaternion.identity);
 				for (int n = 0; n < count; n++)
 				{
-					map[GetButtonInfo(partType, n)] = BuildSpriteInfo(texture, spriteName);
+					map[GetButtonInfo(partType, n)] = sprite;
 				}
 			}
 			void AddRotatedButtons(PartType partType, string spriteName)
@@ -339,18 +350,53 @@ namespace Bpsim.UI
 		{
 			buttonInfo.PartType = GetBasePartType(buttonInfo.PartType);
 			buttonInfo.ComponentRank = -1;
-			// 喷气引擎组里 0/1 是引擎、2/3/5 是燃料管（只有阀门可点）、4 是燃料箱，
-			// 索引是有意义的，不能像以前那样统一抹成 -1，否则燃料管会顶着引擎图标。
+			buttonInfo.DirectionRotation = 0;
+			if (buttonInfo.PartType == PartType.JetEngine) buttonInfo.PartIndex = -1;
 			return m_spriteInfoMap.TryGetValue(buttonInfo, out spriteInfo);
 		}
 
 		private void Update()
 		{
+			if (PartManager.Instance == null || !PartManager.Instance.IsSimulating) return;
 			if (m_needsUpdate)
 			{
-				UpdateButtons();
 				m_needsUpdate = false;
+				UpdateButtons();
 			}
+			Keyboard keyboard = ControlKeyboard;
+			if (keyboard == null) return;
+			for (int letter = 0; letter < 26; letter++)
+			{
+				if (!keyboard[(Key)((int)Key.A + letter)].wasPressedThisFrame) continue;
+				int page = 0;
+				for (int digit = 1; digit <= 9; digit++)
+				{
+					if (!keyboard[(Key)((int)Key.Digit1 + digit - 1)].isPressed) continue;
+					page = digit;
+					break;
+				}
+				SelectShortcut(letter, page);
+				break;
+			}
+		}
+
+		internal static Keyboard ControlKeyboard
+		{
+			get
+			{
+				Keyboard keyboard = Keyboard.current;
+				if (keyboard == null || keyboard.ctrlKey.isPressed || keyboard.altKey.isPressed) return null;
+				GameObject selected = EventSystem.current?.currentSelectedGameObject;
+				return selected != null && selected.TryGetComponent(out InputField field) && field.isFocused ? null : keyboard;
+			}
+		}
+
+		internal void SelectShortcut(int letter, int page)
+		{
+			int index = page * 26 + letter;
+			if ((uint)letter >= 26 || (uint)page > 9 || (uint)index >= (uint)m_currentButtons.Count) return;
+			m_selectedButton = m_currentButtons[index];
+			if (m_selectedButton is PartTriggerButton trigger) trigger.OnTriggered();
 		}
 
 		private void UpdateButtons()
@@ -527,6 +573,7 @@ namespace Bpsim.UI
 				return false;
 			}
 			buttonInfo.ComponentRank = -1;
+			buttonInfo.DirectionRotation = 0;
 			buttonInfo.PartType = GetBasePartType(buttonInfo.PartType);
 			if (map.ContainsKey(buttonInfo))
 			{
@@ -553,7 +600,10 @@ namespace Bpsim.UI
 			if (FindSpriteInfo(buttonInfo, out var spriteInfo)
 				|| FindSpriteInfo(buttonInfo.PartType, out _, out spriteInfo))
 			{
-				button.SetSprite(enabled: true, spriteInfo.Texture, spriteInfo.UVRect, spriteInfo.Scale / 0.7f, spriteInfo.Rotation);
+				int direction = buttonInfo.DirectionRotation;
+				float degrees = 90f * (direction & 3) + (direction >= 4 ? 45f : 0f);
+				Quaternion rotation = Quaternion.AngleAxis(degrees, Vector3.forward) * spriteInfo.Rotation;
+				button.SetSprite(enabled: true, spriteInfo.Texture, spriteInfo.UVRect, spriteInfo.Scale / 0.7f, rotation);
 			}
 			else
 			{
@@ -577,7 +627,8 @@ namespace Bpsim.UI
 			{
 				char c = (char)(65 + i % 26);
 				char c2 = (char)(48 + i / 26);
-				string text = (displayButtonIndex ? ((i < 26) ? c.ToString() : (c.ToString() + c2)) : string.Empty);
+				bool showIndex = displayButtonIndex || m_currentButtons[i].Info.PartType == PartType.JetEngine;
+				string text = showIndex && i < 260 ? i < 26 ? c.ToString() : c.ToString() + c2 : string.Empty;
 				m_currentButtons[i].DisplayIndexText(text);
 			}
 			int num = 0;
@@ -707,6 +758,7 @@ namespace Bpsim.UI
 
 		private void FreeButton(PartButton button)
 		{
+			if (m_selectedButton == button) m_selectedButton = null;
 			button.Reset();
 			button.gameObject.SetActive(value: false);
 			if (button is PartTriggerButton item)

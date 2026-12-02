@@ -1,26 +1,12 @@
 using Bpsim.Parts.Simulation;
+using System.Collections.Generic;
 using Unity.Mathematics;
+using Unity.Physics;
+using UnityEngine;
 
 namespace Bpsim.Parts.Gameplay
 {
-	/// <summary>
-	/// 燃料箱（BPSS <c>FuelBox.cs</c>，274 行）。
-	/// </summary>
-	/// <remarks>
-	/// 原版做的事可以分成四块，这里逐块给出取舍：
-	/// <list type="bullet">
-	/// <item>供油 / 回油：由 <c>FuelSystem</c> 统一按连通组结算，behavior 只负责
-	/// 给出容器数据（容量、上限）并刷新液面，不做分油数学。</item>
-	/// <item>容量按朝向分支：<c>Deg_0/315</c> 可爆、<c>Deg_45/90</c> 不可爆、
-	/// <c>Deg_135/180/225/270</c> 容量 <c>1E+10</c> 且标成无限；225/270 不可爆。
-	/// 碰撞爆炸尚未接入 FuelBox；此处的“可爆”只用于模式日志。</item>
-	/// <item>液面 sprite：<c>SetFuelLevel</c> 写 <c>PostTransformScale</c> +
-	/// <c>LocalTransform.Position.y</c>，与原版 localScale/localPosition 一致。</item>
-	/// <item>刚体质量随油量变化（<c>2 + min(min(fuel,8),4)</c>）：未复刻 —— bpsim 改质量要
-	/// 同时重算 <c>PhysicsMass.InverseInertia</c>，而燃料箱通常焊在载具上，质量变化会被
-	/// 焊接约束吃掉，收益远小于风险。</item>
-	/// </list>
-	/// </remarks>
+	/// <summary>Fuel tank supply, mass, liquid level and impact damage.</summary>
 	public sealed class FuelBoxBehavior : PartBehavior
 	{
 		private const float DefaultCapacity = 4f;
@@ -32,6 +18,11 @@ namespace Bpsim.Parts.Gameplay
 		private float m_lastRatio = -1f;
 
 		private int m_writes;
+		private bool m_explosive;
+		private bool m_spent;
+		private float m_weightedSpeed, m_otherMass, m_lightSpeed;
+		private readonly Queue<(float Time, float Speed)> m_impacts = new Queue<(float, float)>();
+		private float m_recentImpact;
 
 		public override void Init()
 		{
@@ -77,11 +68,14 @@ namespace Bpsim.Parts.Gameplay
 				Em.AddComponentData(Part, container);
 			}
 			Enabled = true;
+			m_explosive = explosive;
+			if (m_explosive) TNTCollisionSetup.EnableEvents(Part);
 			FuelSystem.MarkDirty();
 			m_lastRatio = -1f;
 			Manager.Log("fuelbox#" + Info.PartIndex + ": capacity=" + capacity.ToString("F1")
 				+ " infinite=" + infinite + " explosive=" + explosive);
 			UpdateVisual(force: true);
+			UpdateMass(container);
 		}
 
 		public override void Trigger()
@@ -89,9 +83,73 @@ namespace Bpsim.Parts.Gameplay
 			// BPSS FuelBox 没有 OnTouch（IsTriggerable 也是 false），点它不该有反应。
 		}
 
+		internal void UpdateFuel()
+		{
+			UpdateMass(Em.GetComponentData<FuelContainer>(Part));
+			UpdateVisual(force: false);
+		}
+
+		internal void OnImpact(float speed, float otherMass)
+		{
+			if (!m_explosive || m_spent || otherMass <= 0f) return;
+			m_weightedSpeed += speed * otherMass;
+			m_otherMass += otherMass;
+		}
+
+		internal void OnLightImpact(float speed)
+		{
+			if (m_explosive && !m_spent) m_lightSpeed += speed;
+		}
+
 		public override void Tick(float deltaTime)
 		{
-			UpdateVisual(force: false);
+			if (!m_explosive || m_spent) return;
+			float time = Time.fixedTime;
+			float impact = m_lightSpeed + 2f * m_weightedSpeed / (2f + m_otherMass);
+			m_weightedSpeed = m_otherMass = m_lightSpeed = 0f;
+			while (m_impacts.Count > 0 && m_impacts.Peek().Time < time - 1f)
+				m_recentImpact -= m_impacts.Dequeue().Speed;
+			if (impact <= 50f) return;
+			m_impacts.Enqueue((time, impact));
+			m_recentImpact += impact;
+			if (m_recentImpact > 250f) Explode();
+		}
+
+		internal void Explode()
+		{
+			if (!m_explosive || m_spent) return;
+			m_spent = true;
+			Enabled = false;
+			TNTCollisionSetup.StopEvents(Part);
+			float3 origin = Position();
+			foreach (var target in PartGameplayUtil.Simulator.Parts)
+			{
+				if (target == Part || !Em.Exists(target) || !Em.HasComponent<PhysicsMass>(target)) continue;
+				float3 offset = PartGameplayUtil.Position(target) - origin;
+				float distance = math.length(offset.xy);
+				if (distance > 8f) continue;
+				offset.z = 0f;
+				float impulse = 200f / math.pow(math.max(distance, 1f), 1.5f);
+				float inverseMass = Em.GetComponentData<PhysicsMass>(target).InverseMass;
+				if (inverseMass > 2.5f) impulse /= inverseMass > 10f ? inverseMass : 0.4f * inverseMass;
+				TNTImpulse.Apply(target, math.normalizesafe(offset) * impulse);
+				if (Manager.Find(target) is TNTBehavior tnt) tnt.Explode();
+			}
+			BpsimExplosionVisual.Spawn(origin);
+			BplePartAudio.Play("TNT_explosion");
+			Manager.Retire(Part);
+		}
+
+		private void UpdateMass(FuelContainer container)
+		{
+			if (Em.HasComponent<MegaPartOffset>(Part) || !Em.HasComponent<PhysicsMass>(Part)) return;
+			PhysicsMass mass = Em.GetComponentData<PhysicsMass>(Part);
+			if (mass.InverseMass <= 0f) return;
+			float inverseMass = math.rcp(2f + math.min(container.Amount, DefaultCapacity));
+			if (mass.InverseMass == inverseMass) return;
+			mass.InverseInertia *= inverseMass / mass.InverseMass;
+			mass.InverseMass = inverseMass;
+			Em.SetComponentData(Part, mass);
 		}
 
 		private void UpdateVisual(bool force)
@@ -123,28 +181,10 @@ namespace Bpsim.Parts.Gameplay
 		}
 	}
 
-	/// <summary>
-	/// 燃料管（BPSS <c>FuelTube.cs</c>，297 行）。
-	/// </summary>
-	/// <remarks>
-	/// 原版三种管由 <c>customPartIndex</c> 决定：2 = 普通管、3 = 自动管、5 = 阀门
-	/// （其它值直接抛异常）。bpsim 的 prefab 有 6 个索引，这里按同样的编号映射，
-	/// 其余索引按普通管处理，避免手滑放错索引时零件变成空壳。
-	/// <para>
-	/// 只有阀门可点：<c>Open</c> 翻转后置脏 <c>FuelSystem</c> 让它重算拓扑，
-	/// 于是"关掉阀门 = 断油"立刻生效。
-	/// </para>
-	/// <para>
-	/// 未复刻：自动管按邻居组合换图（参考工程保留了完整 <c>s_rotationMap</c>），
-	/// 以及阀门的原始开/关贴图 —— 这里用 <c>FuelTube_Sprite_1</c>（通管造型）与
-	/// <c>FuelTube_Sprite_5</c>（阀门造型）作为可见反馈，属于明确标注的近似实现。
-	/// </para>
-	/// </remarks>
+	/// <summary>Fuel pipe ports and the normally closed valve.</summary>
 	public sealed class FuelTubeBehavior : PartBehavior
 	{
 		private FuelTubeKind m_kind;
-
-		private int m_spriteSwaps;
 
 		public override void Init()
 		{
@@ -158,7 +198,7 @@ namespace Bpsim.Parts.Gameplay
 			FuelTubeLink link = new FuelTubeLink
 			{
 				Kind = (byte)m_kind,
-				Open = 1
+				Open = (byte)(m_kind == FuelTubeKind.Valve ? 0 : 1)
 			};
 			if (Em.HasComponent<FuelTubeLink>(Part))
 			{
@@ -168,10 +208,44 @@ namespace Bpsim.Parts.Gameplay
 			{
 				Em.AddComponentData(Part, link);
 			}
-			Enabled = m_kind == FuelTubeKind.Valve;
+			Enabled = false;
 			FuelSystem.MarkDirty();
-			SyncSprite();
+			if (m_kind == FuelTubeKind.Auto) ConfigureAutoPipe();
 			Manager.Log("fueltube#" + Info.PartIndex + ": kind=" + m_kind);
+		}
+
+		private unsafe void ConfigureAutoPipe()
+		{
+			PartTransform grid = Em.GetComponentData<PartTransform>(Part);
+			int ports = FuelTubeVisual.UpdateAuto(Em, PartGameplayUtil.Simulator.PartMap, Part,
+				grid.X, grid.Y, PartBuildLayerUtility.GetLayer(Em, Part));
+			var (sprite, turns) = FuelTubeVisual.Shape(ports);
+			if (sprite == 4 || Em.HasComponent<MegaPartOffset>(Part) || !Em.HasComponent<PhysicsCollider>(Part)) return;
+			PhysicsCollider previous = Em.GetComponentData<PhysicsCollider>(Part);
+			if (!previous.Value.IsCreated || previous.Value.Value.Type != ColliderType.Box) return;
+			var box = (Unity.Physics.BoxCollider*)previous.Value.GetUnsafePtr();
+			BoxGeometry original = box->Geometry;
+			int rotation = (turns - (grid.Rotation & 3)) & 3;
+			quaternion orientation = quaternion.RotateZ(rotation * math.PI / 2f);
+			float3 center = sprite == 2 ? new float3(0.15f, -0.15f, 0) : new float3(0, 0.1f, 0);
+			float3 size = sprite == 2 ? new float3(0.7f, 0.7f, 1f) : new float3(1f, 0.8f, 1f);
+			BoxGeometry shape = new BoxGeometry
+			{
+				Center = original.Center + math.rotate(orientation, center) * original.Size,
+				Size = size * ((rotation & 1) == 0 ? original.Size : original.Size.yxz),
+				Orientation = orientation,
+			};
+			shape.BevelRadius = math.min(original.BevelRadius, 0.5f * math.cmin(shape.Size));
+			var collider = Unity.Physics.BoxCollider.Create(shape, box->GetCollisionFilter(), box->Material);
+			PartGameplayUtil.Simulator.TrackScaledCollider(collider);
+			if (!Em.HasComponent<PartIsolatedCollider>(Part)) Em.AddComponent<PartIsolatedCollider>(Part);
+			Em.SetComponentData(Part, new PhysicsCollider { Value = collider });
+			if (Em.HasComponent<PhysicsMass>(Part))
+			{
+				PhysicsMass mass = Em.GetComponentData<PhysicsMass>(Part);
+				if (mass.InverseMass > 0f)
+					Em.SetComponentData(Part, PhysicsMass.CreateDynamic(collider.Value.MassProperties, math.rcp(mass.InverseMass)));
+			}
 		}
 
 		public override void Trigger()
@@ -192,18 +266,7 @@ namespace Bpsim.Parts.Gameplay
 			{
 				system.RebuildNow();
 			}
-			SyncSprite();
 			Manager.Log("fueltube#" + Info.PartIndex + ": valve " + ((link.Open != 0) ? "open" : "closed"));
-		}
-
-		private void SyncSprite()
-		{
-			if (m_kind != FuelTubeKind.Valve)
-			{
-				return;
-			}
-			bool open = !Em.HasComponent<FuelTubeLink>(Part) || Em.GetComponentData<FuelTubeLink>(Part).Open != 0;
-			m_spriteSwaps += PartGameplayUtil.SetFuelTubeSprite(Part, open ? "FuelTube_Sprite_1" : "FuelTube_Sprite_5");
 		}
 
 		public override string Describe()
@@ -211,8 +274,7 @@ namespace Bpsim.Parts.Gameplay
 			bool open = !Em.HasComponent<FuelTubeLink>(Part) || Em.GetComponentData<FuelTubeLink>(Part).Open != 0;
 			return "fueltube#" + Info.PartIndex + " kind=" + m_kind
 				+ " open=" + open
-				+ " enabled=" + Enabled
-				+ " spriteSwaps=" + m_spriteSwaps;
+				+ " enabled=" + Enabled;
 		}
 	}
 }

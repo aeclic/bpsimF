@@ -710,148 +710,146 @@ namespace Bpsim.Parts.Gameplay
 		}
 	}
 
-	/// <summary>
-	/// BPSS JetEngine (喷气发动机): 沿 transform.right 推进，而且**必须烧油**。
-	/// </summary>
-	/// <remarks>
-	/// 对照 BPSS <c>JetEngine.cs</c>：
-	/// <list type="bullet">
-	/// <item><c>RequiredFuelAmount = (|force|/1000*0.2 + 0.1) * dt</c>，其中 0.1*dt 是
-	/// "空转消耗"——没油时先扣掉这 0.1*dt 才能看出真正的燃料余量。</item>
-	/// <item><c>ConsumeFuel(amount)</c>：<c>supplied = amount - 0.1*dt</c>，<c>&lt;= 0</c> 就
-	/// <c>SetEnabled(false)</c>；否则推力按 <c>supplied / (required - 0.1*dt)</c> 缩放。</item>
-	/// <item><c>IsTriggerable()</c> 要求所在燃料连通组里至少有一个燃料箱，所以没接油箱时
-	/// 按钮点不动（这里在 <see cref="Trigger"/> 里同样拒绝开启）。</item>
-	/// </list>
-	/// 每步的 <c>Required</c> 写进 <c>FuelConsumer</c>，由 <c>FuelSystem</c> 的 Burst 作业
-	/// 按连通组结算后回写 <c>Supplied</c>；两者差一个物理步（原版同样依赖脚本执行顺序）。
-	/// </remarks>
+	/// <summary>A jet's controls and the force produced by the current fuel step.</summary>
 	public sealed class JetEngineBehavior : PartBehavior
 	{
-		// Matches BPIR PartSettings.JetEngineDefaultForce.
-		private const float DefaultForce = 1500f;
-
-		// The ECS solver already distributes the impulse through the welded
-		// assembly. BPIR's global JetEngineForce setting contributes the final
-		// scale, which is 0.08 in the stock sandbox profile.
-		private const float ForceScale = 0.08f;
-
-		/// <summary>空转消耗率（BPSS 里那个 0.1 的系数）。</summary>
 		private const float IdleRate = 0.1f;
-
-		/// <summary>BPSS fuel consumption uses 0.2 units per 1000 force, plus 0.1 idle fuel.</summary>
 		private const float FuelPerThousandForce = 0.2f;
+		private readonly List<(Entity Part, float Along, float Side)> m_exhaustTargets = new List<(Entity, float, float)>();
 
-		private int m_dryTicks;
-
-		/// <summary>
-		/// 「刚点开、燃料系统还没为这一步结算」的宽限标记。
-		/// </summary>
-		/// <remarks>
-		/// 驱动顺序是 MonoBehaviour.FixedUpdate（本 Tick 写 Required/Requesting）
-		/// → FuelSystem（Burst 作业结算并回写 Supplied）。所以点开的**第一帧**读到的
-		/// <c>Supplied</c> 必然是上一帧的 0，直接按 BPSS 的 <c>supplied &lt;= 0</c> 判定会
-		/// 立刻自我熄火（实测 dryTicks=1）。这里只在「还没见过一次非零供给」时放行等待。
-		/// </remarks>
-		private bool m_awaitingSupply;
-
-		public bool CanStart => HasFuelSource();
+		public float RequestedForce { get; private set; }
+		public float AngleDegrees { get; private set; }
+		public float RealForce { get; private set; }
+		public bool CanStart => FuelSystem.Instance?.HasTank(Part) == true;
+		public float3 ThrustDirection => math.rotate(quaternion.RotateZ(-math.radians(AngleDegrees)), Forward());
 
 		public override void Init()
 		{
-			Enabled = false;
-			if (!Em.HasComponent<FuelConsumer>(Part))
-			{
-				Em.AddComponentData(Part, default(FuelConsumer));
-			}
+			PartJetSettings settings = PartJetSettings.Read(Em, Part, Info);
+			RequestedForce = settings.RequestedForce;
+			AngleDegrees = settings.AngleDegrees;
+			if (!Em.HasComponent<FuelConsumer>(Part)) Em.AddComponentData(Part, default(FuelConsumer));
 			FuelSystem.MarkDirty();
 		}
 
 		public override void Trigger()
 		{
-			if (!Enabled)
-			{
-				// BPSS JetEngine.IsTriggerable()：组里没有燃料箱就不给开。
-				if (!CanStart)
-				{
-					Manager.Log("jetengine: no fuel source in group, refusing to start");
-					return;
-				}
-			}
+			if (!Enabled && !CanStart) return;
 			Enabled = !Enabled;
-			m_dryTicks = 0;
-			m_awaitingSupply = Enabled;
-			Manager.Log("jetengine: " + (Enabled ? "enabled" : "disabled"));
-		}
-
-		private bool HasFuelSource()
-		{
-			return FuelSystem.Instance != null && FuelSystem.Instance.HasAvailableFuel(Part);
-		}
-
-		public override void Tick(float deltaTime)
-		{
-			if (!Em.HasComponent<FuelConsumer>(Part))
-			{
-				return;
-			}
-			FuelConsumer consumer = Em.GetComponentData<FuelConsumer>(Part);
 			if (!Enabled)
 			{
-				if (consumer.Requesting != 0 || consumer.Required != 0f)
-				{
-					consumer.Requesting = 0;
-					consumer.Required = 0f;
-					Em.SetComponentData(Part, consumer);
-				}
-				return;
+				RealForce = 0f;
+				Em.SetComponentData(Part, default(FuelConsumer));
 			}
-			float required = (DefaultForce / 1000f * FuelPerThousandForce + IdleRate) * deltaTime;
-			float supplied = consumer.Supplied;
-			consumer.Requesting = 1;
-			consumer.Required = required;
-			Em.SetComponentData(Part, consumer);
+		}
 
-			float idle = IdleRate * deltaTime;
-			float usable = supplied - idle;
-			if (usable <= 0f)
+		internal void SetSlider(int button, float value)
+		{
+			if (button != 2 && (button != 3 || Info.PartIndex != 1)) return;
+			PartJetSettings settings = PartJetSettings.Clamp(Info,
+				button == 2 ? value : RequestedForce, button == 3 ? value : AngleDegrees);
+			RequestedForce = settings.RequestedForce;
+			AngleDegrees = settings.AngleDegrees;
+		}
+
+		internal void RequestFuel(float deltaTime)
+		{
+			Em.SetComponentData(Part, Enabled ? new FuelConsumer
 			{
-				if (m_awaitingSupply)
-				{
-					// 第一帧 Supplied 还是上一帧的 0（见 m_awaitingSupply 注释），
-					// 这一步只等结算结果，不推进、也不熄火。只允许等待一次，
-					// 否则无油发动机会永久保持 Enabled=true。
-					m_awaitingSupply = false;
-					return;
-				}
-				m_dryTicks++;
+				Requesting = 1,
+				Required = (math.abs(RequestedForce) / 1000f * FuelPerThousandForce + IdleRate) * deltaTime
+			} : default);
+		}
+
+		internal void ConsumeFuel(float deltaTime)
+		{
+			if (!Enabled) return;
+			FuelConsumer consumer = Em.GetComponentData<FuelConsumer>(Part);
+			float idle = IdleRate * deltaTime;
+			float usable = consumer.Supplied - idle;
+			if (usable < 0f || (usable == 0f && RequestedForce != 0f))
+			{
 				Enabled = false;
+				RealForce = 0f;
 				consumer.Requesting = 0;
 				consumer.Required = 0f;
 				Em.SetComponentData(Part, consumer);
-				Manager.Log("jetengine: out of fuel after " + m_dryTicks + " ticks, shutting down");
 				return;
 			}
-			m_awaitingSupply = false;
-			float3 forward = Forward();
-			float denominator = required - idle;
-			float ratio = (denominator > 1E-06f) ? math.saturate(usable / denominator) : 1f;
-			if (!Em.HasComponent<Unity.Physics.PhysicsMass>(Part)) return;
-			Unity.Physics.PhysicsMass mass = Em.GetComponentData<Unity.Physics.PhysicsMass>(Part);
-			if (mass.InverseMass <= 0f) return;
-			float deltaSpeed = DefaultForce * ForceScale * mass.InverseMass * deltaTime * ratio;
-			PartGameplayUtil.AddVelocity(Part, forward * deltaSpeed);
+			if (RequestedForce == 0f)
+			{
+				RealForce = 0f;
+				return;
+			}
+			float ratio = math.saturate(usable / (consumer.Required - idle));
+			RealForce = RequestedForce * ratio * math.cos(math.radians(AngleDegrees));
+			if (RealForce < 0f) RealForce *= 0.5f;
+			TNTImpulse.Apply(Part, ThrustDirection * (RealForce * deltaTime));
+		}
+
+		internal void ApplyExhaustHeat(float deltaTime)
+		{
+			if (math.abs(RealForce) <= 750f) return;
+			float force = math.abs(RealForce) / 1000f;
+			float strength = math.min((5f / 6f) * (force - 0.75f), 0.25f * (force + 1f));
+			float length = 8f * force;
+			float width = 3.5f * strength;
+			float nozzle = RealForce > 0f ? 1.5f : 0.5f;
+			float3 thrust = ThrustDirection;
+			float2 direction = thrust.xy * (RealForce > 0f ? -1f : 1f);
+			float2 origin = Position().xy;
+			m_exhaustTargets.Clear();
+			foreach (Entity target in PartGameplayUtil.Simulator.Parts)
+			{
+				if (target == Part || !Em.Exists(target) || !Em.HasComponent<PhysicsMass>(target)) continue;
+				float2 offset = PartGameplayUtil.Position(target).xy - origin;
+				float along = math.dot(offset, direction) - nozzle;
+				float side = math.abs(direction.x * offset.y - direction.y * offset.x);
+				if (along > side && along / length + side / width < 1f)
+					m_exhaustTargets.Add((target, along, side));
+			}
+			m_exhaustTargets.Sort((a, b) => a.Along.CompareTo(b.Along));
+			// Nearer bodies attenuate the plume in 0.1-unit lateral bins.
+			System.Span<float> plume = stackalloc float[71];
+			int bins = 1 + (int)math.round(20f * width);
+			plume.Slice(0, bins).Fill(1f);
+			foreach (var hit in m_exhaustTargets)
+			{
+				PartTypeInfo type = PartGameplayUtil.TypeInfo(hit.Part);
+				float resistance = 0.3f;
+				if (type.PartType == PartType.JetEngine && type.PartIndex != 4) resistance = 0.7f;
+				else if (Em.HasComponent<PartExtensionComponent>(hit.Part))
+				{
+					float connection = Em.GetComponentData<PartExtensionComponent>(hit.Part).Value.ConnectionStrength;
+					resistance = connection >= 2400f ? 1f : connection >= 1200f ? 0.6f : connection >= 800f ? 0.4f : 0.3f;
+				}
+				float remaining = 1f - hit.Along / length - hit.Side / width;
+				int bin = math.clamp((int)math.round((hit.Side + width) * 10f), 0, bins - 1);
+				float exposure = 0.05f * strength * remaining * math.max(plume[bin], 0.1f) / resistance;
+				if (exposure > 0.025f)
+				{
+					float burn = exposure - 0.025f;
+					if (UnityEngine.Random.value < math.max(0f, exposure - 0.05f) * 0.1f
+						&& Manager.Find(hit.Part) is FuelBoxBehavior tank) tank.Explode();
+					TNTDamage.BurnJoints(hit.Part, burn);
+					TNTImpulse.Apply(hit.Part, -thrust * (1000f * burn * deltaTime));
+				}
+				if (!Em.HasComponent<BpleLightBodyBounds>(hit.Part)) continue;
+				float radius = Em.GetComponentData<BpleLightBodyBounds>(hit.Part).Bounds.R;
+				if (radius <= 0f) continue;
+				for (int i = 0; i < bins; i++)
+				{
+					float distance = math.abs(i * 0.1f - width - hit.Side);
+					if (distance < radius) plume[i] *= 1f - 0.5f * resistance * (1f - distance / radius);
+				}
+			}
 		}
 
 		public override string Describe()
 		{
-			float speed = math.dot(PartGameplayUtil.LinearVelocity(Part), Forward());
-			FuelConsumer consumer = Em.HasComponent<FuelConsumer>(Part) ? Em.GetComponentData<FuelConsumer>(Part) : default(FuelConsumer);
-			return "jetengine enabled=" + Enabled + " speed=" + speed.ToString("F2")
-				+ " required=" + consumer.Required.ToString("F4")
-				+ " supplied=" + consumer.Supplied.ToString("F4")
-				+ " requesting=" + (consumer.Requesting != 0)
-				+ " dryTicks=" + m_dryTicks;
+			FuelConsumer fuel = Em.HasComponent<FuelConsumer>(Part) ? Em.GetComponentData<FuelConsumer>(Part) : default;
+			return $"jetengine enabled={Enabled} force={RealForce:F1}/{RequestedForce:F1} angle={AngleDegrees:F1}"
+				+ $" required={fuel.Required:F4} supplied={fuel.Supplied:F4} requesting={fuel.Requesting != 0}";
 		}
 	}
 

@@ -11,6 +11,8 @@ namespace Bpsim.Parts
 
 		public bool HasChanged;
 
+		public bool HiddenByBox;
+
 		public float4 Color;
 
 		public static float4 GetColor(PartTypeInfo info)
@@ -48,5 +50,10 @@ namespace Bpsim.Parts
 			});
 			return new float4(color.r, color.g, color.b, color.a);
 		}
+	}
+
+	internal struct ColoredFrameLayer : IComponentData
+	{
+		public float Opacity;
 	}
 }

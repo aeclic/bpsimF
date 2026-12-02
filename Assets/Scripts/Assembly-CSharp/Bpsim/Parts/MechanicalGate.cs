@@ -71,7 +71,7 @@ namespace Bpsim.Parts
 			gate.Speed = 0.2f;
 			gate.Width = 1f;
 			gate.Thickness = 1f;
-			gate.Opacity = 0.8f;
+			gate.Opacity = 1f;
 			gate.BuiltLength = -1f;
 			gate.OwnedCompound = default(BlobAssetReference<Collider>);
 			gate.PendingDispose = default(BlobAssetReference<Collider>);

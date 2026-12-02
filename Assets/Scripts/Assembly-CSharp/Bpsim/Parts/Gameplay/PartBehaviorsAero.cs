@@ -71,6 +71,7 @@ namespace Bpsim.Parts.Gameplay
 		public float DeltaAngle { get; private set; }
 		public bool Open => m_open;
 		public bool CanTrigger => PartVariantPhysics.IsAssembly(Part) || Enabled;
+		public bool HasAngleControl => Mode == 3 || Mode == 5;
 		public float3 LastForce { get; private set; }
 		public int Mode => UserSettings.Instance.SimulationSettings.BpleSpecialUmbrellas && PartVariantPhysics.IsAssembly(Part)
 			? PartVariants.Resolve(Info).PartIndex : 0;

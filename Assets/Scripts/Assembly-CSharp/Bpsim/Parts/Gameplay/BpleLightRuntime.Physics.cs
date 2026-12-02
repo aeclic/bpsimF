@@ -145,6 +145,8 @@ namespace Bpsim.Parts.Gameplay
 					if (mass > 0) PartGameplayUtil.AddVelocity(source.Part, -delta * (reduced / mass));
 				}
 				else PartGameplayUtil.AddVelocity(entity, delta);
+				if (PartGameplayManager.Instance?.Find(entity) is FuelBoxBehavior tank)
+					tank.OnLightImpact(math.length(delta.xy));
 				PartVariantPhysics.Torque(entity, Mathf.Clamp(impulse.Torque, -1, 1), 1, true);
 			}
 		}

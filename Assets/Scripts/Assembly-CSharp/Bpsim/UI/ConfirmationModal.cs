@@ -10,10 +10,18 @@ namespace Bpsim.UI
 		internal static void Open(UserInterface root, string name, string title, string message,
 			string confirmLabel, UnityAction onConfirm)
 		{
-			Transform parent = root.SubCanvas.transform;
-			if (parent.Find(name) != null)
+			Button template = root.ActionBar.TemplateButton;
+			Font font = template.transform.Find("Text").GetComponent<Text>().font;
+			Open(root.SubCanvas.transform, template, font, name, title, message, confirmLabel, onConfirm);
+		}
+
+		internal static GameObject Open(Transform parent, Button template, Font font,
+			string name, string title, string message, string confirmLabel, UnityAction onConfirm)
+		{
+			Transform existing = parent.Find(name);
+			if (existing != null)
 			{
-				return;
+				return existing.gameObject;
 			}
 			GameObject overlay = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
 			overlay.transform.SetParent(parent, false);
@@ -34,8 +42,6 @@ namespace Bpsim.UI
 			panelRect.anchorMax = new Vector2(0.5f, 0.5f);
 			panelRect.sizeDelta = new Vector2(460f, 220f);
 			panel.GetComponent<Image>().color = UiTheme.Current.Panel;
-			Button template = root.ActionBar.TemplateButton;
-			Font font = template.transform.Find("Text").GetComponent<Text>().font;
 			CreateModalText(panel.transform, font, "Title", title, 28, new Vector2(0f, 62f), new Vector2(400f, 48f));
 			CreateModalText(panel.transform, font, "Message", message, 20, new Vector2(0f, 10f), new Vector2(420f, 66f));
 			Button cancel = CreateModalButton(template, panel.transform, font, "Cancel", "取消",
@@ -53,9 +59,10 @@ namespace Bpsim.UI
 			cancel.navigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnRight = confirm };
 			confirm.navigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnLeft = cancel };
 			EventSystem.current?.SetSelectedGameObject(cancel.gameObject);
+			return overlay;
 		}
 
-		private static void Close(GameObject overlay)
+		internal static void Close(GameObject overlay)
 		{
 			overlay.SetActive(false);
 			Object.Destroy(overlay);
@@ -93,6 +100,7 @@ namespace Bpsim.UI
 			RectTransform rect = (RectTransform)button.transform;
 			rect.anchorMin = new Vector2(0.5f, 0.5f);
 			rect.anchorMax = new Vector2(0.5f, 0.5f);
+			rect.pivot = new Vector2(0.5f, 0.5f);
 			rect.anchoredPosition = position;
 			rect.sizeDelta = new Vector2(150f, 52f);
 			Image plate = button.GetComponent<Image>();

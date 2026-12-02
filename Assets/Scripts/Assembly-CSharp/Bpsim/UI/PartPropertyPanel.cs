@@ -27,6 +27,7 @@ namespace Bpsim.UI
 		private InputField m_remoteTargets;
 		private RectTransform m_drawLayerRow;
 		private RectTransform m_wheelScaleRow;
+		private RectTransform m_jetForceRow, m_jetAngleRow;
 		private FixedList64Bytes<int3> m_shownRemoteTargets;
 		private GameObject m_switchTo, m_switchBack;
 		private RectTransform m_scrollRoot, m_footer;
@@ -157,6 +158,10 @@ namespace Bpsim.UI
 			});
 			ActionRow("ResetTransform", "重置变换", () => m_scene.Unmanaged.TrySetPartFree(m_part, PartFreeTransform.Identity));
 			m_optionalTop = m_height;
+			m_jetForceRow = Number("JetForce", "涡喷推力", -1500, 3000, false,
+				() => ReadJet().RequestedForce, value => SetJet(value, ReadJet().AngleDegrees));
+			m_jetAngleRow = Number("JetAngle", "矢量角度", -45, 45, false,
+				() => ReadJet().AngleDegrees, value => SetJet(ReadJet().RequestedForce, value));
 			m_shapeButton = ActionRow("FrameShape", "形状", () => FrameShapeSystem.SetShape(Manager, m_part, (Manager.GetComponentData<FrameShape>(m_part).Value + 1) % FrameShape.Count));
 			m_skinButton = ActionRow("Skin", "编辑蒙皮…", () => { m_skinPart = m_part; SkinPanelHost.Instance.Open(m_part); });
 			m_drawLayerRow = Number("DrawLayer", "绘制层", -50, 50, true, () => Free().DrawLayer, v => SetFree(5, v));
@@ -239,6 +244,11 @@ namespace Bpsim.UI
 			if (!Valid) return;
 			m_refreshing = true;
 			var type = Manager.GetComponentData<PartTypeValue>(m_part);
+			bool jet = PartJetSettings.Supports(type.BaseValue);
+			bool vectoring = jet && type.BaseValue.PartIndex == 1;
+			m_jetForceRow.gameObject.SetActive(jet);
+			m_jetAngleRow.gameObject.SetActive(vectoring);
+			if (jet) m_jetForceRow.GetComponentInChildren<Slider>().minValue = vectoring ? 0f : -1500f;
 			bool marker = FactionRules.IsMarker(new PartTypeInfo(type.Type, type.Index));
 			m_info.text = marker ? "三星分离器 · " + FactionRules.TeamName(TransformData().Rotation) : type.Type.GetAliasName();
 			m_material.text = type.Index.ToString();
@@ -261,6 +271,8 @@ namespace Bpsim.UI
 			if (shape) m_shapeButton.GetComponentInChildren<Text>().text = "形状：" + FrameShape.Name(Manager.GetComponentData<FrameShape>(m_part).Value);
 			m_skinButton.gameObject.SetActive(Manager.HasComponent<SkinSheet>(m_part));
 			float y = m_optionalTop;
+			if (jet) { Top(m_jetForceRow, 0, y, 0, 22); y += 30; }
+			if (vectoring) { Top(m_jetAngleRow, 0, y, 0, 22); y += 30; }
 			if (shape) { Top((RectTransform)m_shapeButton.transform, 0, y, 0, 60); y += 80; }
 			if (m_skinButton.gameObject.activeSelf) { Top((RectTransform)m_skinButton.transform, 0, y, 0, 60); y += 80; }
 			bool compatibility = ModParts.BpirCompatibilityToolsEnabled;
@@ -310,6 +322,19 @@ namespace Bpsim.UI
 			var free = Free();
 			switch (field) { case 0: free.Offset.x = value; break; case 1: free.Offset.y = value; break; case 2: free.RotationDegrees = value; break; case 3: free.Scale.x = value; break; case 4: free.Scale.y = value; break; case 5: free.DrawLayer = (int)value; break; }
 			return m_scene.Unmanaged.TrySetPartFree(m_part, free);
+		}
+
+		private PartJetSettings ReadJet()
+		{
+			return PartJetSettings.Read(Manager, m_part, Manager.GetComponentData<PartTypeValue>(m_part).BaseValue);
+		}
+
+		private bool SetJet(float force, float angle)
+		{
+			PartTypeInfo info = Manager.GetComponentData<PartTypeValue>(m_part).BaseValue;
+			if (!PartJetSettings.Supports(info)) return false;
+			PartJetSettings.Apply(Manager, m_part, PartJetSettings.Clamp(info, force, angle));
+			return true;
 		}
 		private FixedList64Bytes<int3> ReadRemoteTargets() => PartRemoteConnection.Capture(Manager.GetBuffer<PartRemoteConnection>(m_part, isReadOnly: true),
 			m_scene.System.GetComponentLookup<PartTransform>(isReadOnly: true), m_scene.System.GetComponentLookup<PartBuildLayer>(isReadOnly: true));

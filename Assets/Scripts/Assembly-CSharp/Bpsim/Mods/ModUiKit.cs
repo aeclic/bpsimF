@@ -212,7 +212,7 @@ namespace Bpsim.Mods
 			return sp;
 		}
 
-		public static Canvas CreateCanvas(string name, int order)
+		public static Canvas CreateCanvas(string name, int order, bool fitWidth = false)
 		{
 			GameObject go = new GameObject(name, typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
 			Canvas canvas = go.GetComponent<Canvas>();
@@ -221,6 +221,10 @@ namespace Bpsim.Mods
 			CanvasScaler scaler = go.GetComponent<CanvasScaler>();
 			scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
 			scaler.referenceResolution = new Vector2(1920f, 1080f);
+			if (fitWidth)
+			{
+				scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
+			}
 			// UserSettingsPanel is authored at 1600x900 and the game's SubCanvas
 			// matches the height. Use the same scale so text has the same physical size.
 			scaler.matchWidthOrHeight = 1f;
@@ -319,19 +323,17 @@ namespace Bpsim.Mods
 			rt.anchoredPosition = Vector2.zero;
 			rt.sizeDelta = new Vector2(0f, height > 0f ? height : 90f);
 			rt.localScale = Vector3.one;
-			// 模板根节点是 inactive 的，它的子节点也可能各自带着 inactive 标记
-			// （Name 就是其一）。整棵子树先无条件激活，再按需藏掉 Value。
-			foreach (Transform child in go.GetComponentsInChildren<Transform>(true))
-			{
-				if (child != null && !child.gameObject.activeSelf)
-				{
-					child.gameObject.SetActive(true);
-				}
-			}
+			// 只开启行头和控件，保留控件内部模板的可见性。
+			go.transform.Find("Name")?.gameObject.SetActive(true);
 			Transform value = go.transform.Find("Value");
-			if (value != null && !showValue)
+			if (value != null)
 			{
-				value.gameObject.SetActive(false);
+				Dropdown dropdown = value.GetComponent<Dropdown>();
+				if (dropdown != null && dropdown.template != null)
+				{
+					dropdown.template.gameObject.SetActive(false);
+				}
+				value.gameObject.SetActive(showValue);
 			}
 			go.SetActive(true);
 			return rt;
@@ -536,6 +538,7 @@ namespace Bpsim.Mods
 			content.anchorMax = new Vector2(1f, 1f);
 			content.pivot = new Vector2(0.5f, 1f);
 			content.anchoredPosition = Vector2.zero;
+			content.sizeDelta = Vector2.zero;
 			VerticalLayoutGroup vlg = contentGo.GetComponent<VerticalLayoutGroup>();
 			vlg.childForceExpandHeight = false;
 			vlg.childForceExpandWidth = true;

@@ -78,6 +78,37 @@ namespace Bpsim.Mods
 			};
 		}
 
+		internal static byte[] ExportZip(ModPackage package)
+		{
+			if (package?.Manifest == null || package.Source == ModSource.BuiltIn || !Directory.Exists(package.Directory))
+				throw new InvalidDataException("请选择一个非内置 Mod。");
+
+			var root = new DirectoryInfo(package.Directory);
+			if (!HasManifest(root.FullName) || (root.Attributes & FileAttributes.ReparsePoint) != 0)
+				throw new InvalidDataException("Mod 目录缺少清单或是一个链接。");
+
+			using var buffer = new MemoryStream();
+			using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+			{
+				var directories = new Stack<DirectoryInfo>();
+				directories.Push(root);
+				while (directories.Count != 0)
+				{
+					foreach (var entry in directories.Pop().EnumerateFileSystemInfos())
+					{
+						if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 ||
+							string.Equals(entry.Name, ".git", StringComparison.OrdinalIgnoreCase)) continue;
+						if (entry is DirectoryInfo folder)
+							directories.Push(folder);
+						else
+							zip.CreateEntryFromFile(entry.FullName, root.Name + "/" + entry.FullName.Substring(root.FullName.Length)
+								.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace('\\', '/'));
+					}
+				}
+			}
+			return buffer.ToArray();
+		}
+
 		/// <summary>
 		/// 把 zip 安装到 <c>Mods/&lt;id&gt;</c>。zip 里 manifest.json 可以在根，也可以在一个顶层文件夹里。
 		/// 返回安装好的包；失败抛 <see cref="InvalidDataException"/> 并清理临时目录。

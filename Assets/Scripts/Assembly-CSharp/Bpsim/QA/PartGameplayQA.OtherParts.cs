@@ -126,7 +126,7 @@ namespace Bpsim.QA
 							if (test.Item1 == PartType.JetEngine && test.Item2 == 4)
 								effect &= PartGameplayUtil.Em.HasComponent<FuelContainer>(generated);
 							if (test.Item1 == PartType.JetEngine && test.Item2 == 5)
-								effect &= PartGameplayUtil.Em.GetComponentData<FuelTubeLink>(generated).Open == 0;
+								effect &= PartGameplayUtil.Em.GetComponentData<FuelTubeLink>(generated).Open != 0;
 							if (test.Item1 == PartType.GrapplingHook)
 								effect &= AutoGunProjectileSpawner.SpawnCount > 0;
 							return OtherResult(effect && isolated && manager.HasBehavior(generated),

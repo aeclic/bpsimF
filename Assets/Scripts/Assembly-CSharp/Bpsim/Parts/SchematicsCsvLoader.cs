@@ -70,10 +70,16 @@ namespace Bpsim.Parts
 				int frameShape = array.Length >= 13 ? ParseInt(array, 12, lineNumber, "FrameShape", invariantInfo) : 0;
 				int drawLayer = array.Length >= 14 ? ParseInt(array, 13, lineNumber, "DrawLayer", invariantInfo) : 0;
 				Schematics.Unit unit = new Schematics.Unit(x, y, type, index, rotation, flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, layer, frameShape, drawLayer);
-				if (array.Length >= 15)
+				if (array.Length >= 15 && (array.Length < 18 || ParseInt(array, 17, lineNumber, "RemoteLink", invariantInfo) != 0))
 				{
 					unit.RemoteLink = true;
 					unit.RemoteCells = array[14];
+				}
+				if (array.Length >= 17)
+				{
+					unit.HasJetSettings = true;
+					unit.JetForce = ParseFloat(array, 15, lineNumber, "JetForce", invariantInfo);
+					unit.JetAngle = ParseFloat(array, 16, lineNumber, "JetAngle", invariantInfo);
 				}
 				schematics.Units.Add(unit.Normalized());
 			}
@@ -168,15 +174,24 @@ namespace Bpsim.Parts
 				writer.Write(unit.Layer);
 				writer.Write(value);
 				writer.Write(unit.FrameShape);
-				if (unit.DrawLayer != 0 || unit.RemoteLink)
+				if (unit.DrawLayer != 0 || unit.RemoteLink || unit.HasJetSettings)
 				{
 					writer.Write(value);
 					writer.Write(unit.DrawLayer);
 				}
-				if (unit.RemoteLink)
+				if (unit.RemoteLink || unit.HasJetSettings)
 				{
 					writer.Write(value);
-					writer.Write(unit.RemoteCells);
+					if (unit.RemoteLink) writer.Write(unit.RemoteCells);
+				}
+				if (unit.HasJetSettings)
+				{
+					writer.Write(value);
+					writer.Write(unit.JetForce.ToString("R", invariantInfo));
+					writer.Write(value);
+					writer.Write(unit.JetAngle.ToString("R", invariantInfo));
+					writer.Write(value);
+					writer.Write(unit.RemoteLink ? '1' : '0');
 				}
 				writer.WriteLine();
 			}

@@ -88,11 +88,17 @@ namespace Bpsim.Parts
 					if (PrefabCollection.TryGetValue(key, out var item))
 					{
 						PartCreationRequest request = new PartCreationRequest(item, sceneID, unit);
-						if (PartScene.Value.PlacePartAt(in request, Overlay, deferAttachments: FreshScene) && unit.RemoteLink)
+						if (PartScene.Value.PlacePartAt(in request, Overlay, deferAttachments: FreshScene))
 						{
-							remoteSources ??= new System.Collections.Generic.List<(Entity, int)>();
 							NativeList<Entity> parts = PartScene.Value.Parts;
-							remoteSources.Add((parts[parts.Length - 1], i));
+							Entity part = parts[parts.Length - 1];
+							if (unit.HasJetSettings && PartJetSettings.Supports(key))
+								PartJetSettings.Apply(PartScene.Value.EntityManager, part, PartJetSettings.Clamp(key, unit.JetForce, unit.JetAngle));
+							if (unit.RemoteLink)
+							{
+								remoteSources ??= new System.Collections.Generic.List<(Entity, int)>();
+								remoteSources.Add((part, i));
+							}
 						}
 					}
 				}
@@ -162,6 +168,9 @@ namespace Bpsim.Parts
 			public ComponentLookup<FrameShape> ShapeLookup;
 
 			[ReadOnly]
+			public ComponentLookup<PartJetSettings> JetLookup;
+
+			[ReadOnly]
 			internal BufferLookup<PartRemoteConnection> RemoteLookup;
 
 			internal bool RestrictRemoteTargets;
@@ -179,6 +188,12 @@ namespace Bpsim.Parts
 					PartFreeTransform freeTransform = FreeTransformLookup.TryGetComponent(Parts[i], out var free) ? PartFreeTransform.Sanitize(free) : PartFreeTransform.Identity;
 					int layer = LayerLookup.TryGetComponent(Parts[i], out var buildLayer) ? PartBuildLayer.Clamp(buildLayer.Value) : PartBuildLayer.MinLayer;
 					Schematics.Unit unit = new Schematics.Unit(partTransform.X, partTransform.Y, (int)value.PartType, value.PartIndex, partTransform.Rotation, partTransform.Flipped, freeTransform.Offset.x, freeTransform.Offset.y, freeTransform.RotationDegrees, freeTransform.Scale.x, freeTransform.Scale.y, layer, ShapeLookup.TryGetComponent(Parts[i], out var shape) ? shape.Value : 0, freeTransform.DrawLayer);
+					if (JetLookup.TryGetComponent(Parts[i], out var jet) && PartJetSettings.Supports(value))
+					{
+						unit.HasJetSettings = true;
+						unit.JetForce = jet.RequestedForce;
+						unit.JetAngle = jet.AngleDegrees;
+					}
 					if (RemoteLookup.TryGetBuffer(Parts[i], out var links))
 					{
 						if (RestrictRemoteTargets && !selected.IsCreated)
@@ -271,6 +286,7 @@ namespace Bpsim.Parts
 				FreeTransformLookup = PartManager.Instance.System.GetComponentLookup<PartFreeTransform>(),
 				LayerLookup = PartManager.Instance.System.GetComponentLookup<PartBuildLayer>(),
 				ShapeLookup = PartManager.Instance.System.GetComponentLookup<FrameShape>(),
+				JetLookup = PartManager.Instance.System.GetComponentLookup<PartJetSettings>(isReadOnly: true),
 				RemoteLookup = PartManager.Instance.System.GetBufferLookup<PartRemoteConnection>(isReadOnly: true),
 				RestrictRemoteTargets = restrictRemoteTargets,
 				Schematics = schematics

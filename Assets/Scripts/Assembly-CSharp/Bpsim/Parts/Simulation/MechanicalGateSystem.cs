@@ -140,7 +140,7 @@ namespace Bpsim.Parts.Simulation
 			{
 				return;
 			}
-			float quantized = math.round(gate.Value / BuildStep) * BuildStep;
+			float quantized = gate.Progress >= 1f ? gate.Value : math.round(gate.Value / BuildStep) * BuildStep;
 			if (math.abs(quantized - gate.BuiltLength) < 1E-4f)
 			{
 				return;

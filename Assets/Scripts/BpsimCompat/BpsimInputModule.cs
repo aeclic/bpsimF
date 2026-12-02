@@ -8,33 +8,8 @@ using UnityEngine.InputSystem.Utilities;
 namespace Bpsim.Compat
 {
 	/// <summary>
-	/// Mouse **and touch** pointer input module for uGUI, driven by the Input System package.
-	///
-	/// Why this exists: the release build shipped `InputSystemUIInputModule` (from
-	/// com.unity.inputsystem) on the EventSystem.  That class is wrapped in
-	/// `#if UNITY_INPUT_SYSTEM_ENABLE_UI`, which the package only defines when the
-	/// **com.unity.ugui package** is installed.  This project instead carries the
-	/// decompiled `Assets/Plugins/UnityEngine.UI.dll` (uGUI as a precompiled assembly),
-	/// so the define is absent, the class does not exist, and every EventSystem in the
-	/// project comes up with a *missing script* and no input module at all - the whole
-	/// UI is dead.
-	///
-	/// Rather than migrate 100+ serialized component references onto the ugui package
-	/// (which would also collide with the DLL's assembly name), this module re-implements
-	/// the pointer half of that module on top of `PointerInputModule` from the DLL:
-	/// raycast, enter/exit, press/release/click, drag and scroll.
-	///
-	/// <para><b>Android note (this used to be the bug).</b>  The first version of this
-	/// module only read `Mouse.current`.  On a phone there is no mouse device, so
-	/// `Process()` returned on the very first line and <i>every</i> button in the app was
-	/// dead to touch - menu buttons, the top toolbar, the part sidebar, the HUD play key.
-	/// Drag/长按提示 did work (they read `Touchscreen.current` directly), which is why it
-	/// looked like "触控失效但长按有反应".  Everything now goes through
-	/// <see cref="ProcessPointer"/>, which is fed by the mouse <i>and</i> by every
-	/// pressed/released touch of `Touchscreen.current` (one uGUI pointer per finger).</para>
-	///
-	/// Keyboard/Submit/Cancel bindings of the original module are not reproduced; the
-	/// game itself reads `Keyboard.current` directly where it needs keys.
+	/// Routes Input System mouse and touch events to uGUI and updates the selected
+	/// control so input fields can process Unity's keyboard and IME events.
 	/// </summary>
 	public sealed class BpsimInputModule : PointerInputModule
 	{
@@ -75,6 +50,12 @@ namespace Bpsim.Compat
 
 		public override void Process()
 		{
+			GameObject selected = eventSystem.currentSelectedGameObject;
+			if (selected != null)
+			{
+				ExecuteEvents.Execute(selected, GetBaseEventData(), ExecuteEvents.updateSelectedHandler);
+			}
+
 			bool anyTouchPressed = false;
 
 			Touchscreen touchscreen = Touchscreen.current;
@@ -237,6 +218,8 @@ namespace Bpsim.Compat
 			data.useDragThreshold = true;
 			data.pressPosition = data.position;
 			data.pointerPressRaycast = current;
+
+			DeselectIfSelectionChanged(target, data);
 
 			// 先走 pointerDown 链（Slider / Toggle / InputField 要它），没有的话退回到 click 处理器。
 			GameObject pressed = ExecuteEvents.ExecuteHierarchy(target, data, ExecuteEvents.pointerDownHandler);

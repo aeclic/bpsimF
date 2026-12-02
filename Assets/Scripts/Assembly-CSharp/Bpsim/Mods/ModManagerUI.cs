@@ -37,16 +37,22 @@ namespace Bpsim.Mods
 		private static Color StateBad => new Color(0.95f, 0.45f, 0.45f, 1f);
 
 		private Canvas m_canvas;
+		private RectTransform m_frame;
 		private RectTransform m_body;
+		private GameObject m_catalogPage;
+		private GameObject m_simCatalogPage;
+		private GameObject m_bpleCatalogPage;
 		private Text m_status;
 		private int m_tab; // 0=已安装 1=创意工坊
 
 		private Button m_tabInstalled;
 		private Button m_tabWorkshop;
+		private Button m_tabModRepository;
 
 		private Button m_installClipboard;
 		private Button m_import;
 		private RectTransform m_importMenu;
+		private RectTransform m_actionMenuBlocker;
 		private bool m_installing;
 		private RectTransform m_workshopDialog;
 		private InputField m_uploadToken;
@@ -81,7 +87,7 @@ namespace Bpsim.Mods
 		{
 			if (IsOpen && s_instance.m_canvas.gameObject.activeSelf)
 			{
-				s_instance.m_canvas.gameObject.SetActive(false);
+				Close();
 			}
 			else
 			{
@@ -93,6 +99,8 @@ namespace Bpsim.Mods
 		{
 			if (s_instance != null && s_instance.m_canvas != null)
 			{
+				s_instance.CloseActionMenu();
+				s_instance.SetImportMenu(false);
 				s_instance.m_canvas.gameObject.SetActive(false);
 			}
 		}
@@ -128,7 +136,6 @@ namespace Bpsim.Mods
 				return;
 			}
 			s_instance = this;
-			EnsureFloatingButton();
 			ModManager.Ensure();
 			ModManager.Instance.Changed += OnModelChanged;
 			Bpsim.UI.UiTheme.Changed += OnThemeChanged;
@@ -153,8 +160,11 @@ namespace Bpsim.Mods
 			if (m_canvas != null)
 			{
 				bool wasVisible = m_canvas.gameObject.activeSelf;
+				CloseActionMenu();
+				m_canvas.gameObject.SetActive(false);
 				Destroy(m_canvas.gameObject);
 				m_canvas = null;
+				m_frame = null;
 				m_body = null;
 				m_importMenu = null;
 				if (wasVisible)
@@ -164,14 +174,6 @@ namespace Bpsim.Mods
 					Rebuild();
 				}
 			}
-			foreach (Transform child in transform)
-			{
-				if (child.name == "ModFloatingButton")
-				{
-					Destroy(child.gameObject);
-				}
-			}
-			EnsureFloatingButton();
 		}
 
 		private void OnModelChanged()
@@ -182,30 +184,6 @@ namespace Bpsim.Mods
 			}
 		}
 
-		private void EnsureFloatingButton()
-		{
-			foreach (Transform child in transform)
-			{
-				if (child.name == "ModFloatingButton")
-				{
-					return;
-				}
-			}
-			Canvas canvas = ModUiKit.CreateCanvas("ModFloatingButton", 30500);
-			canvas.transform.SetParent(transform, false);
-			RectTransform rt = ModUiKit.Panel(canvas.transform, Accent, 22);
-			rt.anchorMin = rt.anchorMax = new Vector2(0f, 0f);
-			rt.pivot = new Vector2(0f, 0f);
-			rt.anchoredPosition = new Vector2(16f, 16f);
-			rt.sizeDelta = new Vector2(110f, 44f);
-			Button btn = rt.gameObject.AddComponent<Button>();
-			btn.targetGraphic = rt.GetComponent<Image>();
-			btn.onClick.AddListener(Open);
-			Text label = ModUiKit.Label(rt, "MOD", 22, TextMain, TextAnchor.MiddleCenter);
-			label.fontStyle = FontStyle.Bold;
-			ModUiKit.SetRect(label.rectTransform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-		}
-
 		// ───────────────────────── 界面搭建 ─────────────────────────
 
 		private void BuildIfNeeded()
@@ -214,7 +192,7 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
-			m_canvas = ModUiKit.CreateCanvas("ModManagerCanvas", 31000);
+			m_canvas = ModUiKit.CreateCanvas("ModManagerCanvas", 31000, fitWidth: true);
 			m_canvas.transform.SetParent(transform, false);
 
 			// 背景遮罩：点击空白处关闭
@@ -231,6 +209,7 @@ namespace Bpsim.Mods
 				frame = ModUiKit.Panel(m_canvas.transform, FrameBg, 16);
 			}
 			frame.name = "Frame";
+			m_frame = frame;
 			frame.anchorMin = frame.anchorMax = new Vector2(0.5f, 0.5f);
 			frame.pivot = new Vector2(0.5f, 0.5f);
 			frame.sizeDelta = new Vector2(1600f, 900f);
@@ -282,8 +261,10 @@ namespace Bpsim.Mods
 			// 页签（胶囊形）
 			m_tabInstalled = MakeButton(frame, "已安装", Accent, () => SetTab(0), 22);
 			Place(m_tabInstalled.GetComponent<RectTransform>(), new Vector2(30f, -78f), new Vector2(180f, 50f));
-			m_tabWorkshop = MakeButton(frame, "创意工坊", TabIdle, () => SetTab(1), 22);
+			m_tabWorkshop = MakeButton(frame, "BPLE 工坊", TabIdle, OpenCatalog, 22);
 			Place(m_tabWorkshop.GetComponent<RectTransform>(), new Vector2(220f, -78f), new Vector2(180f, 50f));
+			m_tabModRepository = MakeButton(frame, "Sim 工坊", TabIdle, () => OpenCatalog(sim: true), 22);
+			Place(m_tabModRepository.GetComponent<RectTransform>(), new Vector2(410f, -78f), new Vector2(220f, 50f));
 
 			// 状态栏（右对齐，弱化）
 			m_status = ModUiKit.Label(frame, "", 20, TextDim, TextAnchor.MiddleRight);
@@ -403,6 +384,7 @@ namespace Bpsim.Mods
 		private void SetImportMenu(bool open)
 		{
 			if (m_importMenu == null) return;
+			if (open) CloseActionMenu();
 			Transform blocker = m_importMenu.parent;
 			if (blocker != null) blocker.gameObject.SetActive(open);
 		}
@@ -414,6 +396,72 @@ namespace Bpsim.Mods
 			Rebuild();
 		}
 
+		private void OpenCatalog() => OpenCatalog(sim: false);
+
+		private void OpenCatalog(bool sim)
+		{
+			m_catalogPage = sim ? m_simCatalogPage : m_bpleCatalogPage;
+			if (m_catalogPage == null)
+			{
+				var frame = ModUiKit.NativePanel(m_canvas.transform) ?? ModUiKit.Panel(m_canvas.transform, FrameBg, 0);
+				m_catalogPage = frame.gameObject;
+				if (sim) m_simCatalogPage = m_catalogPage;
+				else m_bpleCatalogPage = m_catalogPage;
+				m_catalogPage.name = "WorkshopWindow";
+				m_catalogPage.SetActive(false);
+				frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(0.5f, 0.5f);
+				frame.sizeDelta = (ModUiKit.Template("Panel")?.parent as RectTransform)?.sizeDelta ?? m_frame.sizeDelta;
+				frame.anchoredPosition = Vector2.zero;
+				var scroll = frame.Find("Scroll View");
+				if (scroll != null) scroll.gameObject.SetActive(false);
+				var page = new GameObject("WorkshopPage", typeof(RectTransform));
+				page.transform.SetParent(frame, false);
+				ModUiKit.SetRect((RectTransform)page.transform, Vector2.zero, Vector2.one, Vector2.zero, new Vector2(0f, -60f));
+				var catalog = page.AddComponent<Bpsim.Workshop.WorkshopInterface>();
+				catalog.SimCatalog = sim;
+				var refresh = frame.Find("ButtonGroup/ResetButton")?.GetComponent<Button>();
+				ConfigureHeaderButton(refresh, "刷新", catalog.RefreshIndex);
+				ConfigureHeaderButton(frame.Find("ButtonGroup/CloseButton")?.GetComponent<Button>(), "返回", CloseCatalog);
+				if (refresh != null)
+				{
+					var group = (RectTransform)refresh.transform.parent;
+					var scan = ModUiKit.NativeButton(group, "扫描已下载", null);
+					scan.name = "ScanDownloadedButton";
+					ConfigureHeaderButton(scan, "扫描已下载", catalog.RescanDownloadedTypes);
+					var refreshRect = (RectTransform)refresh.transform;
+					var scanRect = (RectTransform)scan.transform;
+					scanRect.anchorMin = refreshRect.anchorMin;
+					scanRect.anchorMax = refreshRect.anchorMax;
+					scanRect.pivot = refreshRect.pivot;
+					scanRect.sizeDelta = new Vector2(156f, refreshRect.sizeDelta.y);
+					scanRect.anchoredPosition = refreshRect.anchoredPosition - new Vector2(refreshRect.sizeDelta.x + 8f, 0f);
+					group.sizeDelta += new Vector2(scanRect.sizeDelta.x + 8f, 0f);
+				}
+			}
+			var title = m_catalogPage.transform.Find("Header/Text")?.GetComponent<Text>();
+			if (title != null) title.text = sim ? "Sim 工坊" : "BPLE 工坊";
+			m_frame.gameObject.SetActive(false);
+			m_catalogPage.transform.SetAsLastSibling();
+			m_catalogPage.SetActive(true);
+		}
+
+		internal static void CloseCatalog()
+		{
+			if (s_instance != null && s_instance.m_catalogPage != null)
+			{
+				s_instance.m_catalogPage.SetActive(false);
+				s_instance.m_frame.gameObject.SetActive(true);
+			}
+		}
+
+		internal static void ShowInstalledFromWorkshop(string message)
+		{
+			if (s_instance == null) return;
+			CloseCatalog();
+			s_instance.SetTab(0);
+			s_instance.SetStatus(message);
+		}
+
 		private void Rebuild()
 		{
 			if (m_body == null)
@@ -421,12 +469,14 @@ namespace Bpsim.Mods
 				return;
 			}
 			SetImportMenu(false);
+			CloseActionMenu();
 			// 高亮当前页签
 			StyleTab(m_tabInstalled, m_tab == 0);
-			StyleTab(m_tabWorkshop, m_tab == 1);
+			StyleTab(m_tabModRepository, m_tab == 1);
 
 			foreach (Transform child in m_body)
 			{
+				child.gameObject.SetActive(false);
 				Destroy(child.gameObject);
 			}
 			if (m_tab == 0)
@@ -514,9 +564,8 @@ namespace Bpsim.Mods
 			name.fontSize = 24;
 			name.color = pkg.Enabled ? TextMain : TextDim;
 			name.fontStyle = FontStyle.Bold;
-			// 模板的 Name 是 Truncate：给的高度只要比一行矮一点点，整行文本就会被裁成空。
 			name.horizontalOverflow = HorizontalWrapMode.Wrap;
-			name.verticalOverflow = VerticalWrapMode.Overflow;
+			name.verticalOverflow = VerticalWrapMode.Truncate;
 			ModUiKit.SetRect(name.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f),
 				new Vector2(15f, -40f), new Vector2(-360f, -4f));
 
@@ -529,6 +578,8 @@ namespace Bpsim.Mods
 			}
 			sub = "v" + pkg.Version + " · " + sub;
 			Text subText = ModUiKit.Label(card, sub, 18, stateColor, TextAnchor.UpperLeft);
+			subText.horizontalOverflow = HorizontalWrapMode.Wrap;
+			subText.verticalOverflow = VerticalWrapMode.Truncate;
 			ModUiKit.SetRect(subText.rectTransform, new Vector2(0f, 1f), new Vector2(1f, 1f),
 				new Vector2(15f, -78f), new Vector2(-360f, -42f));
 
@@ -558,7 +609,10 @@ namespace Bpsim.Mods
 
 			// 面板按钮：没有面板/快捷按钮时置灰，仍画出按钮保持三列对齐。
 			bool hasPanel = actions.Count > 0;
-			Button panelButton = MakeButton(card, "面板", hasPanel ? AccentDim : BtnNeutral, () =>
+			Button panelButton = MakeButton(card, actions.Count > 1 ? "面板 ▾" : "面板",
+				hasPanel ? AccentDim : BtnNeutral, null, 18);
+			RectTransform panelRect = panelButton.GetComponent<RectTransform>();
+			panelButton.onClick.AddListener(() =>
 			{
 				if (actions.Count == 1)
 				{
@@ -566,11 +620,11 @@ namespace Bpsim.Mods
 				}
 				else if (actions.Count > 1)
 				{
-					ShowActionMenu(card, actions);
+					ShowActionMenu(panelRect, actions);
 				}
-			}, 18);
+			});
 			panelButton.interactable = hasPanel;
-			PlaceRight(panelButton.GetComponent<RectTransform>(), ref x, 110f);
+			PlaceRight(panelRect, ref x, 110f);
 		}
 
 		/// <summary>一行里可被「面板」按钮打开的动作：声明的网页面板 + 插件注册的快捷按钮。</summary>
@@ -622,45 +676,67 @@ namespace Bpsim.Mods
 		/// <summary>「面板」按钮的下拉菜单：多面板/多快捷按钮时让玩家挑一个。</summary>
 		private void ShowActionMenu(RectTransform anchor, List<ModAction> actions)
 		{
-			if (m_canvas == null) return;
+			if (m_actionMenuBlocker != null)
+			{
+				CloseActionMenu();
+				return;
+			}
 			SetImportMenu(false);
 
 			RectTransform blocker = ModUiKit.Panel(m_canvas.transform, new Color(0f, 0f, 0f, 0.004f), 2);
+			m_actionMenuBlocker = blocker;
 			blocker.name = "ActionMenuBlocker";
 			ModUiKit.SetRect(blocker, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
 			Button blockerButton = blocker.gameObject.AddComponent<Button>();
 			blockerButton.transition = Selectable.Transition.None;
-			blockerButton.onClick.AddListener(() => Destroy(blocker.gameObject));
+			blockerButton.onClick.AddListener(CloseActionMenu);
 
-			float height = actions.Count * 52f + 16f;
-			RectTransform menu = ModUiKit.Panel(blocker, CardBgAlt, 12);
+			// 用同一个局部坐标系计算按钮与面板的边界。空间不足时朝另一边展开，再限制滚动区高度。
+			const float width = 264f;
+			const float gap = 8f;
+			const float itemHeight = 44f;
+			Vector3 frameMin = blocker.InverseTransformPoint(m_frame.TransformPoint(m_frame.rect.min));
+			Vector3 frameMax = blocker.InverseTransformPoint(m_frame.TransformPoint(m_frame.rect.max));
+			Vector3 anchorMin = blocker.InverseTransformPoint(anchor.TransformPoint(anchor.rect.min));
+			Vector3 anchorMax = blocker.InverseTransformPoint(anchor.TransformPoint(anchor.rect.max));
+			float below = anchorMin.y - frameMin.y - 2f * gap;
+			float above = frameMax.y - anchorMax.y - 2f * gap;
+			float wantedHeight = actions.Count * (itemHeight + gap) + gap;
+			bool opensBelow = wantedHeight <= below || below >= above;
+			float height = Mathf.Min(wantedHeight, opensBelow ? below : above);
+			float left = Mathf.Clamp(anchorMax.x - width, frameMin.x + gap, frameMax.x - width - gap);
+			float top = opensBelow ? anchorMin.y - gap : anchorMax.y + gap + height;
+
+			ScrollRect scroll = ModUiKit.ScrollList(blocker, out RectTransform content);
+			RectTransform menu = (RectTransform)scroll.transform;
 			menu.name = "ActionMenu";
-			menu.anchorMin = menu.anchorMax = new Vector2(1f, 0.5f);
-			menu.pivot = new Vector2(1f, 1f);
-			menu.sizeDelta = new Vector2(240f, height);
+			Image menuImage = menu.GetComponent<Image>();
+			menuImage.sprite = ModUiKit.Rounded(12);
+			menuImage.type = Image.Type.Sliced;
+			menuImage.color = CardBgAlt;
+			menu.anchorMin = menu.anchorMax = new Vector2(0.5f, 0.5f);
+			menu.pivot = new Vector2(0f, 1f);
+			menu.anchoredPosition = new Vector2(left, top);
+			menu.sizeDelta = new Vector2(width, height);
+			menu.gameObject.AddComponent<Button>().transition = Selectable.Transition.None;
 
-			// 贴着按钮右上方展开：把按钮的世界坐标换算到遮罩层里。
-			Vector3 world = anchor.TransformPoint(new Vector3(anchor.rect.width * 0.5f, anchor.rect.height * 0.5f, 0f));
-			RectTransformUtility.ScreenPointToLocalPointInRectangle(
-				blocker, RectTransformUtility.WorldToScreenPoint(null, world), null, out Vector2 local);
-			menu.anchoredPosition = local;
-
-			float y = -8f;
 			foreach (ModAction action in actions)
 			{
-				ModAction captured = action;
-				Button item = ModUiKit.Button(menu, captured.Label, BtnNeutral, () =>
+				Button item = ModUiKit.Button(content, action.Label, BtnNeutral, () =>
 				{
-					Destroy(blocker.gameObject);
-					captured.Invoke();
+					CloseActionMenu();
+					action.Invoke();
 				}, 18);
-				RectTransform rect = item.GetComponent<RectTransform>();
-				rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 1f);
-				rect.pivot = new Vector2(0.5f, 1f);
-				rect.sizeDelta = new Vector2(224f, 44f);
-				rect.anchoredPosition = new Vector2(0f, y);
-				y -= 52f;
+				ModUiKit.Size(item.gameObject, itemHeight);
 			}
+		}
+
+		private void CloseActionMenu()
+		{
+			if (m_actionMenuBlocker == null) return;
+			m_actionMenuBlocker.gameObject.SetActive(false);
+			Destroy(m_actionMenuBlocker.gameObject);
+			m_actionMenuBlocker = null;
 		}
 
 		/// <summary>
@@ -834,7 +910,7 @@ namespace Bpsim.Mods
 			}, 18);
 			Place(refresh.GetComponent<RectTransform>(), new Vector2(544f, 0f), new Vector2(130f, 48f));
 
-			Button upload = MakeButton(rowRect, "上传 Mod", BtnGreen, OpenUploadDialog, 18);
+			Button upload = MakeButton(rowRect, "投稿 Mod", BtnGreen, OpenCatalog, 18);
 			Place(upload.GetComponent<RectTransform>(), new Vector2(686f, 0f), new Vector2(150f, 48f));
 		}
 

@@ -469,6 +469,8 @@ namespace Bpsim.Parts.Gameplay
 				{
 					continue;
 				}
+				if (PartJetSettings.Supports(info) && em.HasComponent<PartJetSettings>(template))
+					PartJetSettings.Apply(em, copy, PartJetSettings.Read(em, template, info));
 				copies.Add(copy);
 				containsPlate |= isPlate;
 				// 复制体只和「相邻一格」的上一个复制体焊接；与生成器之间隔着 CopyDistance 格空格，

@@ -1,5 +1,6 @@
 #if UNITY_EDITOR
 using System.Collections;
+using System.Linq;
 using Bpsim.Parts;
 using Bpsim.Parts.Gameplay;
 using Bpsim.Parts.Simulation;
@@ -9,6 +10,7 @@ using Unity.Mathematics;
 using Unity.Physics;
 using Unity.Transforms;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace Bpsim.QA
 {
@@ -16,6 +18,85 @@ namespace Bpsim.QA
 	{
 		private static string TntResult(bool passed, string detail) => (passed ? "PASS " : "FAIL ") + detail;
 		private static TNTBehavior Charge(int skin) => PartGameplayManager.Instance.Find(FindPart(PartType.TNT, skin)) as TNTBehavior;
+
+		private IEnumerator RocketButtonsRoutine()
+		{
+			SimulationSettings settings = UserSettings.Instance.SimulationSettings;
+			var saved = new SimulationSettings();
+			saved.Update(settings);
+			try
+			{
+				settings.GravityX = settings.GravityY = 0f;
+				settings.MegaStructure = false;
+				bool grouped = false, icons = false, isolated = false;
+				yield return Scenario("propulsion-direction-buttons", scene =>
+				{
+					Place(scene, PartType.SodaBottle, 0, 0, 0, 0);
+					Place(scene, PartType.SodaBottle, 0, 4, 0, 0);
+					Place(scene, PartType.SodaBottle, 0, 8, 0, 1);
+					Place(scene, PartType.SodaBottle, 4, 12, 0, 0);
+				}, () =>
+				{
+					var hud = PartButtonList.Instance;
+					var buttons = hud.Buttons.Where(button => button.Info.PartType == PartType.SodaBottle).ToList();
+					var right = buttons.Single(button => button.Info.PartIndex == 0 && button.Info.DirectionRotation == 0);
+					var up = buttons.Single(button => button.Info.PartIndex == 0 && button.Info.DirectionRotation == 1);
+					grouped = buttons.Count == 3 && right.Parts.Count == 2 && up.Parts.Count == 1;
+					icons = buttons.All(button =>
+					{
+						var icon = button.transform.Find("PartTexture").GetComponent<RawImage>();
+						return icon.enabled && icon.texture != null
+							&& Mathf.Abs(Mathf.DeltaAngle(icon.transform.eulerAngles.z, 90f * button.Info.DirectionRotation)) < 0.01f;
+					});
+					int index = hud.Buttons.IndexOf(up);
+					hud.SelectShortcut(index % 26, index / 26);
+					isolated = up.Parts.All(Enabled) && buttons.Where(button => button != up)
+						.SelectMany(button => button.Parts).All(part => !Enabled(part));
+
+					bool Enabled(Entity part) => PartGameplayManager.Instance.IsEnabled(part);
+				}, scene => TntResult(grouped && icons && isolated, $"groups={grouped} rotated icons={icons} shortcut isolation={isolated}"), 0.06f);
+
+				foreach (PartType type in new[] { PartType.Rocket, PartType.RedRocket })
+				{
+					bool visual = false, chained = false, stopHeld = false, cooldownHeld = false;
+					float nearSpeed = 0f, farSpeed = 0f, repeatImpulse = 0f;
+					Entity rocket = Entity.Null, near = Entity.Null;
+					yield return Scenario("tnt-rocket-" + type, scene =>
+					{
+						Place(scene, type, 2, 0, 0, 0);
+						Place(scene, PartType.MetalFrame, 0, 3, 0, 0);
+						Place(scene, PartType.MetalFrame, 1, 10, 0, 0);
+						Place(scene, PartType.TNT, 0, 0, 6, 0);
+					}, () =>
+					{
+						rocket = FindPart(type, 2);
+						near = FindPart(PartType.MetalFrame, 0);
+						TNTBehavior tnt = Charge(0);
+						PartSimulation.SendButtonEvent(PartButtonEvent.CreateTriggerEvent(rocket));
+						nearSpeed = PartGameplayUtil.LinearVelocity(near).x;
+						farSpeed = PartGameplayUtil.LinearVelocity(FindPart(PartType.MetalFrame, 1)).x;
+						var effect = GameObject.Find("[BpsimExplosionVisual]");
+						visual = effect != null && effect.GetComponentsInChildren<ParticleSystem>()
+							.Any(particles => particles.isPlaying && particles.transform.position.sqrMagnitude < 1f);
+						chained = tnt.Detonations == 1;
+						PartSimulation.ProcessTouch(rocket);
+						stopHeld = !PartGameplayManager.Instance.IsEnabled(rocket) && PartGameplayUtil.LinearVelocity(near).x == nearSpeed;
+						PartSimulation.ProcessTouch(rocket);
+						cooldownHeld = PartGameplayManager.Instance.IsEnabled(rocket) && PartGameplayUtil.LinearVelocity(near).x == nearSpeed;
+					}, scene =>
+					{
+						float before = PartGameplayUtil.LinearVelocity(near).x;
+						PartSimulation.ProcessTouch(rocket);
+						PartSimulation.ProcessTouch(rocket);
+						repeatImpulse = PartGameplayUtil.LinearVelocity(near).x - before;
+						return TntResult(visual && chained && stopHeld && cooldownHeld && nearSpeed > 1f
+							&& Mathf.Abs(farSpeed) < 0.01f && repeatImpulse > 0.1f,
+							$"visual={visual} chain={chained} stop={stopHeld} cooldown={cooldownHeld} near={nearSpeed:F2} far={farSpeed:F2} repeat={repeatImpulse:F2}");
+					}, 0.16f);
+				}
+			}
+			finally { settings.Update(saved); }
+		}
 
 		private IEnumerator TntFamilyRoutine(bool unityPhysics)
 		{

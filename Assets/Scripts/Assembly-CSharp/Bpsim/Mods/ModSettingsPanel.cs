@@ -1,12 +1,19 @@
 using System;
 using System.Collections.Generic;
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+using System.Diagnostics;
+using System.Globalization;
+#endif
+#if (UNITY_ANDROID || UNITY_STANDALONE_WIN) && !UNITY_EDITOR
 using System.IO;
+#endif
+#if UNITY_ANDROID && !UNITY_EDITOR
 using System.IO.Compression;
 #endif
 using Bpsim.Modding;
 using Bpsim.UI;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
@@ -28,8 +35,9 @@ namespace Bpsim.Mods
 	{
 		private const float RowHeight = 90f;
 
-		/// <summary>行标题右侧给控件留的宽度（开关 / 下拉 / 输入框都在这一侧）。</summary>
-		private const float LabelRightInset = 300f;
+		private const float ValueWidth = 420f;
+		private const float ValueInset = 16f;
+		private const float LabelRightInset = ValueWidth + ValueInset + 20f;
 
 		private static ModSettingsPanel s_instance;
 
@@ -51,6 +59,10 @@ namespace Bpsim.Mods
 #endif
 
 		private Button m_resetButton;
+		private GameObject m_confirmation;
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+		private bool m_restartPending;
+#endif
 
 		private ModPackage m_package;
 
@@ -103,6 +115,7 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
+			s_instance.DismissConfirmation();
 			s_instance.m_canvas.gameObject.SetActive(false);
 		}
 
@@ -124,20 +137,20 @@ namespace Bpsim.Mods
 				return;
 			}
 			ModPackage keep = m_package;
+			bool wasVisible = IsOpen;
 			DestroyCanvas();
-			BuildIfNeeded();
-			if (keep != null)
+			if (wasVisible && keep != null)
 			{
-				Fill(keep);
+				Show(keep);
 			}
-			m_canvas.gameObject.SetActive(true);
 		}
 
 		private void Show(ModPackage pkg)
 		{
 			BuildIfNeeded();
-			Fill(pkg);
+			DismissConfirmation();
 			m_canvas.gameObject.SetActive(true);
+			Fill(pkg);
 			m_canvas.transform.SetAsLastSibling();
 		}
 
@@ -145,6 +158,7 @@ namespace Bpsim.Mods
 		{
 			if (m_canvas != null)
 			{
+				m_canvas.gameObject.SetActive(false);
 				Object.Destroy(m_canvas.gameObject);
 			}
 			m_canvas = null;
@@ -154,6 +168,7 @@ namespace Bpsim.Mods
 			m_subtitle = null;
 			m_deleteButton = null;
 			m_resetButton = null;
+			m_confirmation = null;
 			m_rows.Clear();
 		}
 
@@ -165,7 +180,7 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
-			m_canvas = ModUiKit.CreateCanvas("ModSettingsCanvas", 31200);
+			m_canvas = ModUiKit.CreateCanvas("ModSettingsCanvas", 31200, fitWidth: true);
 			m_canvas.transform.SetParent(transform, false);
 
 			RectTransform backdrop = ModUiKit.Panel(m_canvas.transform, new Color(0.01f, 0.015f, 0.03f, 0.62f), 2);
@@ -187,7 +202,7 @@ namespace Bpsim.Mods
 			// 挡住背景点击，避免误关。
 			m_frame.gameObject.AddComponent<Button>().transition = Selectable.Transition.None;
 
-			// 标题区：复用原生 Header 的背景，但换掉标题文字与右侧按钮。
+			// 标题和三个按钮分别保留空间，作者信息不会盖到按钮上。
 			Transform nativeHeader = m_frame.Find("Header");
 			RectTransform header = nativeHeader as RectTransform;
 			if (header == null)
@@ -205,39 +220,30 @@ namespace Bpsim.Mods
 			m_title.font = ModUiKit.NativeFont;
 			m_title.fontSize = 24;
 			m_title.fontStyle = FontStyle.Bold;
-			// 标题占左侧 470，副标题占右侧剩下的空间，两者不再叠在一起。
+			m_title.horizontalOverflow = HorizontalWrapMode.Wrap;
+			m_title.verticalOverflow = VerticalWrapMode.Truncate;
 			ModUiKit.SetRect(m_title.rectTransform, Vector2.zero, Vector2.one,
 				new Vector2(30f, 0f), new Vector2(-700f, 0f));
 
 			m_subtitle = ModUiKit.Label(header, string.Empty, 17, ModUiKit.TextDim, TextAnchor.MiddleRight);
+			m_subtitle.horizontalOverflow = HorizontalWrapMode.Wrap;
+			m_subtitle.verticalOverflow = VerticalWrapMode.Truncate;
 			ModUiKit.SetRect(m_subtitle.rectTransform, Vector2.zero, Vector2.one,
-				new Vector2(500f, 0f), new Vector2(-300f, 0f));
+				new Vector2(510f, 0f), new Vector2(-440f, 0f));
 
-			Transform nativeButtons = m_frame.Find("ButtonGroup");
-			if (nativeButtons != null)
+			RectTransform buttons = m_frame.Find("ButtonGroup") as RectTransform;
+			if (buttons == null)
 			{
-				// 原生「重置」位置放「恢复默认」，原生「关闭」保留为关闭。
-				m_resetButton = nativeButtons.Find("ResetButton")?.GetComponent<Button>();
-				Button close = nativeButtons.Find("CloseButton")?.GetComponent<Button>();
-				ConfigureHeaderButton(m_resetButton, "恢复默认", ResetSettings);
-				ConfigureHeaderButton(close, "关闭", Close);
+				buttons = new GameObject("ButtonGroup", typeof(RectTransform)).GetComponent<RectTransform>();
+				buttons.SetParent(m_frame, false);
 			}
-			else
-			{
-				m_resetButton = ModUiKit.NativeButton(header, "恢复默认", ResetSettings);
-				RectTransform resetRect = m_resetButton.GetComponent<RectTransform>();
-				resetRect.anchorMin = resetRect.anchorMax = new Vector2(1f, 0.5f);
-				resetRect.pivot = new Vector2(1f, 0.5f);
-				resetRect.sizeDelta = new Vector2(150f, 44f);
-				resetRect.anchoredPosition = new Vector2(-190f, 0f);
-
-				Button closeButton = ModUiKit.NativeButton(header, "关闭", Close);
-				RectTransform closeRect = closeButton.GetComponent<RectTransform>();
-				closeRect.anchorMin = closeRect.anchorMax = new Vector2(1f, 0.5f);
-				closeRect.pivot = new Vector2(1f, 0.5f);
-				closeRect.sizeDelta = new Vector2(120f, 44f);
-				closeRect.anchoredPosition = new Vector2(-20f, 0f);
-			}
+			buttons.anchorMin = buttons.anchorMax = Vector2.one;
+			buttons.pivot = Vector2.one;
+			buttons.sizeDelta = new Vector2(412f, 44f);
+			buttons.anchoredPosition = new Vector2(-12f, -8f);
+			m_resetButton = HeaderButton(buttons, "ResetButton", "恢复默认", 140f, ConfirmResetSettings);
+			HeaderButton(buttons, "RestartGameButton", "重启游戏", 280f, ConfirmRestartGame);
+			HeaderButton(buttons, "CloseButton", "关闭", 0f, Close);
 
 			// 原生滚动区不用，列表由我们自己排。
 			Transform nativeScroll = m_frame.Find("Scroll View");
@@ -344,22 +350,27 @@ namespace Bpsim.Mods
 			m_canvas.gameObject.SetActive(false);
 		}
 
-		private static void ConfigureHeaderButton(Button button, string label, Action action)
+		private static Button HeaderButton(RectTransform group, string name, string label, float inset, Action action)
 		{
+			Button button = group.Find(name)?.GetComponent<Button>();
 			if (button == null)
 			{
-				return;
+				button = ModUiKit.NativeButton(group, label, null);
+				button.name = name;
 			}
 			button.onClick.RemoveAllListeners();
-			if (action != null)
-			{
-				button.onClick.AddListener(() => action());
-			}
+			button.onClick.AddListener(() => action());
 			Text text = button.GetComponentInChildren<Text>(true);
 			if (text != null)
 			{
 				text.text = label;
 			}
+			RectTransform rect = (RectTransform)button.transform;
+			rect.anchorMin = rect.anchorMax = Vector2.one;
+			rect.pivot = Vector2.one;
+			rect.sizeDelta = new Vector2(132f, 44f);
+			rect.anchoredPosition = new Vector2(-inset, 0f);
+			return button;
 		}
 
 		// ───────────────────────── 填充 ─────────────────────────
@@ -391,16 +402,21 @@ namespace Bpsim.Mods
 			{
 				if (m_rows[i] != null)
 				{
+					m_rows[i].gameObject.SetActive(false);
 					Object.Destroy(m_rows[i].gameObject);
 				}
 			}
 			m_rows.Clear();
+			m_body.parent.GetComponent<ScrollRect>().StopMovement();
+			m_body.anchoredPosition = Vector2.zero;
 			Transform sidebar = m_frame != null ? m_frame.Find("Sidebar/Content") : null;
 			if (sidebar != null)
 			{
 				for (int i = sidebar.childCount - 1; i >= 0; i--)
 				{
-					Object.Destroy(sidebar.GetChild(i).gameObject);
+					GameObject item = sidebar.GetChild(i).gameObject;
+					item.SetActive(false);
+					Object.Destroy(item);
 				}
 			}
 		}
@@ -553,14 +569,10 @@ namespace Bpsim.Mods
 				// 模板不可用时的退化：至少让用户能点。
 				Button fallback = ModUiKit.Button(row, value ? "开" : "关", ModUiKit.Neutral,
 					() => onChanged(!value), 18);
-				RectTransform rect = fallback.GetComponent<RectTransform>();
-				rect.anchorMin = rect.anchorMax = new Vector2(1f, 0.5f);
-				rect.pivot = new Vector2(1f, 0.5f);
-				rect.sizeDelta = new Vector2(96f, 44f);
-				rect.anchoredPosition = new Vector2(-20f, 0f);
+				PlaceValue(fallback.GetComponent<RectTransform>(), new Vector2(96f, 44f));
 				return null;
 			}
-			valueTransform.anchoredPosition = new Vector2(-40f, 0f);
+			PlaceValue(valueTransform, valueTransform.sizeDelta);
 			toggle.SetIsOnWithoutNotify(value);
 			toggle.ApplyPalette(UiTheme.Current);
 			toggle.OnValueChanged.AddListener(changed => onChanged(changed));
@@ -582,7 +594,25 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
-			valueTransform.anchoredPosition = new Vector2(-60f, 0f);
+			PlaceValue(valueTransform, new Vector2(ValueWidth, 60f));
+			if (dropdown.template != null)
+			{
+				// uGUI 默认把列表放在 30000，遮罩再低一层。两层都需要排在设置页之上。
+				GameObject template = dropdown.template.gameObject;
+				// Unity 只在 Canvas 活跃时接受 overrideSorting。初始化后立即把模板藏回去。
+				template.SetActive(true);
+				Canvas popup = template.GetComponent<Canvas>();
+				if (popup == null)
+				{
+					popup = template.AddComponent<Canvas>();
+				}
+				popup.overrideSorting = true;
+				popup.sortingLayerID = m_canvas.sortingLayerID;
+				popup.sortingOrder = m_canvas.sortingOrder + 2;
+				template.SetActive(false);
+			}
+			if (dropdown.captionText != null) dropdown.captionText.font = ModUiKit.NativeFont;
+			if (dropdown.itemText != null) dropdown.itemText.font = ModUiKit.NativeFont;
 			string current = ModSettingsStore.GetText(pkg, spec);
 			List<Dropdown.OptionData> options = new List<Dropdown.OptionData>(spec.options.Count);
 			int index = 0;
@@ -597,8 +627,7 @@ namespace Bpsim.Mods
 			}
 			dropdown.ClearOptions();
 			dropdown.AddOptions(options);
-			dropdown.value = index;
-			dropdown.RefreshShownValue();
+			dropdown.SetValueWithoutNotify(index);
 			string modKey = ModSettingsStore.KeyFor(pkg);
 			dropdown.onValueChanged.AddListener(selected =>
 			{
@@ -625,7 +654,7 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
-			valueTransform.anchoredPosition = new Vector2(-60f, 0f);
+			PlaceValue(valueTransform, new Vector2(ValueWidth, 60f));
 			input.contentType = spec.IsInt ? InputField.ContentType.IntegerNumber
 				: InputField.ContentType.DecimalNumber;
 			input.text = ModSettingsStore.GetText(pkg, spec);
@@ -654,7 +683,7 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
-			valueTransform.anchoredPosition = new Vector2(-60f, 0f);
+			PlaceValue(valueTransform, new Vector2(ValueWidth, 60f));
 			input.contentType = InputField.ContentType.Standard;
 			input.text = ModSettingsStore.GetText(pkg, spec);
 			string modKey = ModSettingsStore.KeyFor(pkg);
@@ -691,31 +720,42 @@ namespace Bpsim.Mods
 		/// <summary>只读信息行：右侧是灰字，不可编辑。</summary>
 		private void AddInfoRow(string label, string value)
 		{
-			RectTransform row = ModUiKit.Row(m_body, "InputFieldTemplate", true, 64f);
+			RectTransform row = ModUiKit.Row(m_body, "InputFieldTemplate", false, 64f);
 			row.name = "Info_" + label;
-			ModUiKit.Size(row.gameObject, 64f);
+			LayoutElement rowSize = ModUiKit.Size(row.gameObject, 64f);
+			rowSize.preferredHeight = -1f;
+			HorizontalLayoutGroup layout = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+			layout.padding = new RectOffset(16, 16, 8, 8);
+			layout.spacing = 16f;
+			layout.childAlignment = TextAnchor.MiddleLeft;
+			layout.childControlWidth = layout.childControlHeight = true;
+			layout.childForceExpandWidth = layout.childForceExpandHeight = false;
 			Text name = row.Find("Name")?.GetComponent<Text>();
-			if (name != null)
+			if (name == null)
 			{
-				name.text = label;
-				name.font = ModUiKit.NativeFont;
-				name.fontSize = 18;
-				name.color = ModUiKit.TextDim;
-				ModUiKit.SetRect(name.rectTransform, Vector2.zero, Vector2.one,
-					new Vector2(16f, 0f), new Vector2(-520f, 0f));
+				name = ModUiKit.Label(row, label, 18, ModUiKit.TextDim);
 			}
+			name.text = label;
+			name.font = ModUiKit.NativeFont;
+			name.fontSize = 18;
+			name.color = ModUiKit.TextDim;
+			name.alignment = TextAnchor.MiddleLeft;
+			LayoutElement nameSize = name.gameObject.AddComponent<LayoutElement>();
+			nameSize.minWidth = nameSize.preferredWidth = 128f;
 			Text detail = ModUiKit.Label(row, value, 17, ModUiKit.TextDim, TextAnchor.MiddleRight);
-			ModUiKit.SetRect(detail.rectTransform, Vector2.zero, Vector2.one,
-				new Vector2(300f, 0f), new Vector2(-16f, 0f));
-			// 路径一长就会从右对齐的位置往左溢出，盖住左边那两个字。
 			detail.horizontalOverflow = HorizontalWrapMode.Wrap;
-			detail.verticalOverflow = VerticalWrapMode.Truncate;
-			RectTransform valueTransform = row.Find("Value") as RectTransform;
-			if (valueTransform != null)
-			{
-				valueTransform.gameObject.SetActive(false);
-			}
+			LayoutElement detailSize = detail.gameObject.AddComponent<LayoutElement>();
+			detailSize.minWidth = detailSize.preferredWidth = 0f;
+			detailSize.flexibleWidth = 1f;
 			m_rows.Add(row);
+		}
+
+		private static void PlaceValue(RectTransform rect, Vector2 size)
+		{
+			rect.anchorMin = rect.anchorMax = new Vector2(1f, 0.5f);
+			rect.pivot = new Vector2(1f, 0.5f);
+			rect.sizeDelta = size;
+			rect.anchoredPosition = new Vector2(-ValueInset, 0f);
 		}
 
 		private void StyleRowLabel(RectTransform row, string label, string description)
@@ -730,18 +770,20 @@ namespace Bpsim.Mods
 			name.fontSize = 22;
 			name.color = ModUiKit.TextMain;
 			name.fontStyle = FontStyle.Normal;
-			// 模板的 Name 是 Truncate，行高稍紧就会把整行文字裁空。
 			name.horizontalOverflow = HorizontalWrapMode.Wrap;
-			name.verticalOverflow = VerticalWrapMode.Overflow;
+			name.verticalOverflow = VerticalWrapMode.Truncate;
+			bool hasDescription = !string.IsNullOrWhiteSpace(description);
 			ModUiKit.SetRect(name.rectTransform, Vector2.zero, Vector2.one,
-				new Vector2(24f, 0f), new Vector2(-LabelRightInset, 0f));
-			if (string.IsNullOrEmpty(description))
+				new Vector2(24f, hasDescription ? 44f : 6f), new Vector2(-LabelRightInset, -6f));
+			if (!hasDescription)
 			{
 				return;
 			}
 			Text detail = ModUiKit.Label(row, description, 17, ModUiKit.TextDim, TextAnchor.MiddleLeft);
+			detail.horizontalOverflow = HorizontalWrapMode.Wrap;
+			detail.verticalOverflow = VerticalWrapMode.Truncate;
 			ModUiKit.SetRect(detail.rectTransform, Vector2.zero, Vector2.one,
-				new Vector2(24f, 6f), new Vector2(-LabelRightInset, -48f));
+				new Vector2(24f, 6f), new Vector2(-LabelRightInset, -44f));
 		}
 
 		private void RefreshFooter(ModPackage pkg)
@@ -790,6 +832,84 @@ namespace Bpsim.Mods
 				m_exporting = false;
 				if (this != null && m_package != null) RefreshFooter(m_package);
 			}
+		}
+#endif
+
+		private void ConfirmResetSettings()
+		{
+			ModPackage pkg = m_package;
+			if (pkg == null)
+			{
+				return;
+			}
+			Confirm("恢复默认", "确定恢复「" + pkg.DisplayName + "」的默认设置吗？", "恢复默认", () =>
+			{
+				if (m_package == pkg)
+				{
+					ResetSettings();
+				}
+			});
+		}
+
+		private void ConfirmRestartGame()
+		{
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+			if (m_restartPending) return;
+			Confirm("重启游戏", "确定重启游戏吗？\n未保存的场景修改将丢失。", "重启游戏", RestartGame);
+#else
+			Confirm("重启游戏", "确定重启游戏吗？\n当前运行环境需要手动重新打开游戏。", "知道了", () => { });
+#endif
+		}
+
+		private void Confirm(string title, string message, string confirmLabel, UnityAction onConfirm)
+		{
+			m_confirmation = ConfirmationModal.Open(m_canvas.transform, m_resetButton, ModUiKit.NativeFont,
+				"ModSettingsConfirmation", title, message, confirmLabel, onConfirm);
+		}
+
+		private void DismissConfirmation()
+		{
+			if (m_confirmation != null && m_confirmation.activeSelf)
+			{
+				ConfirmationModal.Close(m_confirmation);
+			}
+			m_confirmation = null;
+		}
+
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+		private void RestartGame()
+		{
+			try
+			{
+				using (Process player = Process.GetCurrentProcess())
+				{
+					string executable = player.MainModule.FileName;
+					// 等旧进程退出后再启动，避免两个进程同时使用 Mod 目录和存档。
+					string command = "$player = Get-Process -Id " + player.Id.ToString(CultureInfo.InvariantCulture)
+						+ " -ErrorAction SilentlyContinue; "
+						+ "if ($null -ne $player -and -not $player.WaitForExit(60000)) { exit 1 }; "
+						+ "Start-Process -FilePath $env:BPSIM_RESTART_EXE -WorkingDirectory $env:BPSIM_RESTART_DIRECTORY";
+					ProcessStartInfo start = new ProcessStartInfo("powershell.exe",
+						"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + command + "\"")
+					{
+						UseShellExecute = false,
+						CreateNoWindow = true
+					};
+					start.EnvironmentVariables["BPSIM_RESTART_EXE"] = executable;
+					start.EnvironmentVariables["BPSIM_RESTART_DIRECTORY"] = Path.GetDirectoryName(executable);
+					using (Process launcher = Process.Start(start))
+					{
+						if (launcher == null) throw new InvalidOperationException("无法启动重启进程");
+					}
+				}
+			}
+			catch (Exception exception)
+			{
+				ModManager.Ensure().Toast("重启失败：" + exception.Message);
+				return;
+			}
+			m_restartPending = true;
+			Application.Quit();
 		}
 #endif
 

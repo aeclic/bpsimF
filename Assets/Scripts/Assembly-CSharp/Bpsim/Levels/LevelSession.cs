@@ -223,11 +223,6 @@ namespace Bpsim.Levels
 				partManager.SceneLoaded -= handler;
 			}
 
-			if (used != format)
-			{
-				RecordScene(path, used);
-			}
-
 			if (created == null)
 			{
 				error = "场景没有创建";
@@ -235,6 +230,7 @@ namespace Bpsim.Levels
 			}
 
 			partManager.SelectScene(created.SceneID);
+			RecordScene(Path.GetFullPath(path), used);
 			return true;
 		}
 

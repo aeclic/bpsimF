@@ -170,7 +170,8 @@ namespace Bpsim.QA
 				var aspect = PartGameplayUtil.Em.GetAspect<PartAspect>(umbrella.Part);
 				Check("umbrella directional/component key " + index, BasePart.GetTriggerButtonInfo(aspect).Single().Value.PartIndex == 1
 					&& BasePart.GetTriggerButtonInfo(aspect).Single().Value.ComponentIndex == aspect.ConnectedComponent);
-				Check("no separate angle slider " + index, !BasePart.GetSliderButtonInfo(aspect).Any());
+				Check("directional angle slider " + index,
+					BasePart.GetSliderButtonInfo(aspect).Count() == (index == 3 || index == 5 ? 1 : 0));
 				var em = PartGameplayUtil.Em;
 				var mass = em.GetComponentData<PhysicsMass>(umbrella.Part);
 				var velocity = em.GetComponentData<PhysicsVelocity>(umbrella.Part);

@@ -32,10 +32,29 @@ namespace Bpsim
 
 	internal static class FileAPI
 	{
-		public static UniTask<string> CreateFile(string initialDirectory)
+		public static async UniTask<bool> SaveArchive(string fileName, byte[] bytes, bool share)
+		{
+#if UNITY_ANDROID && !UNITY_EDITOR
+			if (share)
+			{
+				AndroidDocuments.ShareArchive(fileName, bytes);
+				return true;
+			}
+			return await ExportFile(fileName, "application/zip", path => File.WriteAllBytes(path, bytes));
+#else
+			string path = await CreateFile(null, fileName);
+			if (string.IsNullOrEmpty(path)) return false;
+			if (!Path.HasExtension(path)) path += ".zip";
+			File.WriteAllBytes(path, bytes);
+			if (share) UnityEngine.Application.OpenURL(new Uri(Path.GetDirectoryName(path) + Path.DirectorySeparatorChar).AbsoluteUri);
+			return true;
+#endif
+		}
+
+		public static UniTask<string> CreateFile(string initialDirectory, string fileName = "")
 		{
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
-			return UniTask.FromResult(CreateFileWindows(initialDirectory));
+			return UniTask.FromResult(CreateFileWindows(initialDirectory, fileName));
 #else
 			throw new PlatformNotSupportedException();
 #endif
@@ -84,13 +103,13 @@ namespace Bpsim
 		}
 
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
-		private static string CreateFileWindows(string initialDirectory)
+		private static string CreateFileWindows(string initialDirectory, string fileName)
 		{
 			Filter[] filters = new Filter[1]
 			{
 				new Filter("All files", "*")
 			};
-			return FileSaveDialog.ShowDialog(IntPtr.Zero, string.Empty, initialDirectory, string.Empty, (IReadOnlyCollection<Filter>)(object)filters, 0);
+			return FileSaveDialog.ShowDialog(IntPtr.Zero, string.Empty, initialDirectory, fileName, (IReadOnlyCollection<Filter>)(object)filters, 0);
 		}
 
 		private static FileSelection OpenFileWindows(string initialDirectory)

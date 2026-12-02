@@ -182,6 +182,13 @@ namespace Bpsim.UI
 			m_plateSprite = FindPlateSprite();
 			SkinExistingButtons();
 			float x = LayoutExistingButtons();
+			Button mod = CreateToolButton(template, "ModButton", "Mod 管理与工坊", string.Empty, ref x, BuildTool.None);
+			Text modLabel = mod.transform.Find("Text").GetComponent<Text>();
+			modLabel.text = "MOD";
+			modLabel.fontSize = 19;
+			modLabel.color = UiTheme.Current.Text;
+			modLabel.gameObject.SetActive(true);
+			mod.onClick.AddListener(Mods.ModManagerUI.Open);
 			BeginGroup();
 			x = NextGroup(x);
 			// 一组「按格吸附」：拖动平移，原地单击旋转。旋转以前是两枚独立按钮
