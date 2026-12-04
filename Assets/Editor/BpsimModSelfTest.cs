@@ -45,6 +45,7 @@ namespace Bpsim.Mods.EditorTools
 			TestWorkshopIndex();
 			TestVersionCompare();
 			TestModdingConfig();
+			TestDependencies();
 
 			s_log.AppendLine();
 			s_log.AppendLine("FAILURES: " + s_failures);
@@ -308,6 +309,75 @@ namespace Bpsim.Mods.EditorTools
 			catch (Exception ex)
 			{
 				Fail("Mod.xml 解析异常：" + ex.Message);
+			}
+			finally
+			{
+				try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+			}
+		}
+
+		private static void TestDependencies()
+		{
+			Section("前置 Mod 依赖解析");
+			string dir = Path.Combine(Path.GetTempPath(), "bpsim-moddep-selftest");
+			string file = Path.Combine(dir, ModXml.FileName);
+			try
+			{
+				Directory.CreateDirectory(dir);
+				Guid baseGuid = Guid.Parse("e47b018a-61a6-4e79-a789-c5f627a00aa4");
+				File.WriteAllText(file,
+					"<Mod>\n"
+					+ "  <Name>Dependent Mod</Name>\n"
+					+ "  <Version>1.0.0</Version>\n"
+					+ "  <Dependencies>\n"
+					+ "    <Dependency id=\"leveleditor\" guid=\"" + baseGuid + "\" name=\"关卡编辑器\" minVersion=\"0.5.0\" />\n"
+					+ "    <Dependency id=\"optional-helper\" optional=\"true\" />\n"
+					+ "  </Dependencies>\n"
+					+ "</Mod>\n", Encoding.UTF8);
+
+				bool ok = ModXml.TryParse(file, "dependent-mod", out ModManifest childManifest, out string err);
+				Check("依赖 XML 解析成功", ok && err == null);
+				Check("解析出 2 条依赖", childManifest != null && childManifest.dependencies.Count == 2);
+				Check("第一条硬前置含 GUID 与 minVersion", childManifest != null
+					&& childManifest.dependencies[0].guid == baseGuid
+					&& childManifest.dependencies[0].minVersion == "0.5.0"
+					&& !childManifest.dependencies[0].optional);
+				Check("第二条标记 optional", childManifest != null && childManifest.dependencies[1].optional);
+
+				ModPackage child = new ModPackage { Manifest = childManifest, Enabled = true, State = ModState.Discovered };
+				ModPackage basePkg = new ModPackage
+				{
+					Manifest = new ModManifest { id = "leveleditor", guid = baseGuid, name = "关卡编辑器", version = "0.5.0" },
+					Enabled = true,
+					State = ModState.Loaded
+				};
+				basePkg.Manifest.Normalize();
+
+				// 1) 拓扑排序：即使 child 在前，排序后 basePkg 必须在 child 之前
+				List<ModPackage> sorted = ModDependencyResolver.SortByLoadOrder(new List<ModPackage> { child, basePkg });
+				Check("拓扑排序前置优先", sorted.Count == 2 && sorted[0] == basePkg && sorted[1] == child);
+
+				// 2) 缺失检查
+				List<ModDependencyReport> missingReports = ModDependencyResolver.Evaluate(child, new List<ModPackage> { child });
+				Check("缺失硬前置判为阻断", ModDependencyResolver.HasBlockingIssues(missingReports, out _));
+
+				// 3) 版本过低检查
+				basePkg.Manifest.version = "0.4.0";
+				List<ModDependencyReport> oldReports = ModDependencyResolver.Evaluate(child, new List<ModPackage> { child, basePkg });
+				Check("前置版本过低判为阻断", ModDependencyResolver.HasBlockingIssues(oldReports, out _));
+
+				// 4) 满足版本且已加载（忽略可选缺失）
+				basePkg.Manifest.version = "0.5.0";
+				List<ModDependencyReport> okReports = ModDependencyResolver.Evaluate(child, new List<ModPackage> { child, basePkg });
+				Check("满足硬前置且忽略可选缺失", !ModDependencyResolver.HasBlockingIssues(okReports, out _));
+
+				// 5) 反向依赖收集
+				List<ModPackage> dependents = ModDependencyResolver.CollectHardDependents(basePkg, new List<ModPackage> { basePkg, child });
+				Check("反向依赖包含 child", dependents.Count == 1 && dependents[0] == child);
+			}
+			catch (Exception ex)
+			{
+				Fail("前置依赖自测异常：" + ex.Message);
 			}
 			finally
 			{

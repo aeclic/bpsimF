@@ -624,8 +624,10 @@ namespace Bpsim.Parts.Simulation
 					PartType type = typeInfo.BaseType;
 					bool motorWheelRotor = typeInfo.Type == PartType.MotorWheel && typeInfo.Index == 9000;
 					bool fuelTank = typeInfo.BaseValue == new PartTypeInfo(PartType.JetEngine, 4);
-					if (type != PartType.Kicker && type != PartType.Spring && !SuspensionRuntime.IsSuspension(type) && !fuelTank
-						&& !motorWheelRotor && !typeInfo.BaseValue.BelongsTo(BasePart.BracketFrame)) continue;
+					if (type != PartType.Kicker && type != PartType.Spring && type != PartType.MechanicalPart
+						&& !SuspensionRuntime.IsSuspension(type) && !fuelTank
+						&& !motorWheelRotor && !typeInfo.BaseValue.BelongsTo(BasePart.BracketFrame)
+						&& !Bpsim.Mods.ModPartRegistry.RequiresIndependentBody(typeInfo.Value)) continue;
 					mega = false;
 					UnityEngine.Debug.Log("[PartSimulation] 当前载具包含需要独立刚体的部件，本次模拟停用巨构合并。");
 					break;
@@ -757,6 +759,7 @@ namespace Bpsim.Parts.Simulation
 			m_entityManager.World.GetExistingSystemManaged<BalloonSystem>()?.ClearRuntimeResources();
 			m_entityManager.World.GetExistingSystemManaged<SuspensionPresentationSystem>()?.ClearRuntimeResources();
 			m_entityManager.World.GetExistingSystemManaged<ElasticSpringSystem>()?.ClearRuntimeResources();
+			m_entityManager.World.GetExistingSystemManaged<MechanicalGateSystem>()?.ClearRuntimeResources();
 			if (m_groundCollider.IsCreated)
 			{
 				m_entityManager.DestroyEntity(m_ground);

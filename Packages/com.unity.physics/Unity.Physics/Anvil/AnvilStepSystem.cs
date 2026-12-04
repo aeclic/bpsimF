@@ -126,7 +126,9 @@ namespace Bpsim.Physics.Anvil
 				solverIterations = step.SolverIterationCount;
 			}
 
-			Active = type == SimulationType.AnvilPhysics;
+			// 没有 box3d 原生库（Android 包）时不能接管：Create() 会抛 DllNotFoundException，
+			// 让 Havok/Unity.Physics 的链照常跑完这一帧，而不是整帧崩溃。
+			Active = type == SimulationType.AnvilPhysics && AnvilWorld.IsAvailable;
 			if (!Active)
 			{
 				LastProfile = default;

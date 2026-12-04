@@ -92,7 +92,7 @@ namespace Bpsim.UI
 			bool flag = false;
 			foreach (Entity part in m_parts)
 			{
-				if (BasePart.IsEnabled(part, entityManager))
+				if (BasePart.IsEnabled(part, entityManager, m_info.ButtonIndex))
 				{
 					flag = true;
 					break;
@@ -100,9 +100,9 @@ namespace Bpsim.UI
 			}
 			foreach (Entity part2 in m_parts)
 			{
-				if (!m_consistent || (!flag ^ BasePart.IsEnabled(part2, entityManager)))
+				if (!m_consistent || (!flag ^ BasePart.IsEnabled(part2, entityManager, m_info.ButtonIndex)))
 				{
-					PartSimulation.SendButtonEvent(PartButtonEvent.CreateTriggerEvent(part2));
+					PartSimulation.SendButtonEvent(PartButtonEvent.CreateTriggerEvent(part2, m_info.ButtonIndex));
 				}
 			}
 		}
@@ -127,7 +127,7 @@ namespace Bpsim.UI
 			bool flag = false;
 			foreach (Entity part in m_parts)
 			{
-				if (BasePart.IsEnabled(part, entityManager))
+				if (BasePart.IsEnabled(part, entityManager, m_info.ButtonIndex))
 				{
 					flag = true;
 					break;
@@ -157,6 +157,18 @@ namespace Bpsim.UI
 			if (colorTint && state != m_state)
 			{
 				m_texture.CrossFadeColor(m_color, 0.1f, ignoreTimeScale: true, useAlpha: true);
+			}
+		}
+
+		protected override void SetDyeColors(Color disabled, Color enabled)
+		{
+			base.SetDyeColors(disabled, enabled);
+			m_highlightedColor = Color.Lerp(m_disabledColor, m_enabledColor, 0.5f);
+			m_pressedColor = m_enabledColor;
+			UpdateState(colorTint: false);
+			if (m_texture != null)
+			{
+				m_texture.canvasRenderer.SetColor(m_color);
 			}
 		}
 

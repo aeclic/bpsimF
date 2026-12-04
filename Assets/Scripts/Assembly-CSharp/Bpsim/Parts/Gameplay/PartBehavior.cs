@@ -34,7 +34,38 @@ namespace Bpsim.Parts.Gameplay
 		{
 		}
 
+		/// <summary>响应指定槽号的触发按钮（默认转发到 <see cref="Trigger"/>）。</summary>
+		public virtual void OnTriggerButton(int buttonIndex)
+		{
+			Trigger();
+		}
+
+		/// <summary>响应指定槽号的滑块按钮变更。</summary>
+		public virtual void OnSliderChanged(int buttonIndex, float value)
+		{
+		}
+
+		/// <summary>自定义触发可用性（返回 false 时按钮隐藏）。</summary>
+		public virtual bool CanTrigger()
+		{
+			return true;
+		}
+
+		/// <summary>返回指定按钮槽号的启用/高亮状态（默认返回 <see cref="Enabled"/>）。</summary>
+		public virtual bool IsButtonEnabled(int buttonIndex)
+		{
+			return Enabled;
+		}
+
 		public virtual void Tick(float deltaTime)
+		{
+		}
+
+		/// <summary>
+		/// 在 <c>PartSimulationSystemGroup</c>（物理步之后、Job 已完成）执行的物理同步回调。
+		/// 适合更新 <c>PhysicsJoint</c> / 附属刚体 / 子实体视觉变换。
+		/// </summary>
+		public virtual void OnPhysicsStep(float deltaTime)
 		{
 		}
 
@@ -106,6 +137,7 @@ namespace Bpsim.Parts.Gameplay
 		FuelBox = 28,
 		FuelTube = 29,
 		Pig = 30,
-		ManualGun = 31
+		ManualGun = 31,
+		ModCustom = 100
 	}
 }

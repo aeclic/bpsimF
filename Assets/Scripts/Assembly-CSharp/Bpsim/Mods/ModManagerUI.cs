@@ -572,6 +572,22 @@ namespace Bpsim.Mods
 			string sub = (string.IsNullOrEmpty(pkg.Manifest?.author) ? "" : "作者 " + pkg.Manifest.author + " · ")
 				+ SourceText(pkg.Source)
 				+ StateText(pkg.State);
+			if (pkg.Manifest != null && pkg.Manifest.HasDependencies && string.IsNullOrEmpty(pkg.Error))
+			{
+				List<string> depNames = new List<string>();
+				foreach (ModDependencySpec d in pkg.Manifest.dependencies)
+				{
+					if (d != null)
+					{
+						ModPackage resolved = ModDependencyResolver.FindMatch(d, ModManager.Instance.Packages);
+						depNames.Add(resolved != null ? resolved.DisplayName : d.DisplayName);
+					}
+				}
+				if (depNames.Count > 0)
+				{
+					sub += " · 前置：" + string.Join("、", depNames.ToArray());
+				}
+			}
 			if (!string.IsNullOrEmpty(pkg.Error))
 			{
 				sub += " · " + pkg.Error;
@@ -823,7 +839,7 @@ namespace Bpsim.Mods
 			{
 				case ModState.Loaded: return "已加载";
 				case ModState.Error: return "加载失败";
-				case ModState.Incompatible: return "版本不兼容";
+				case ModState.Incompatible: return "前置/版本不兼容";
 				default: return "未加载";
 			}
 		}

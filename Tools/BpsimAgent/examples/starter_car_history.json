@@ -1,0 +1,46 @@
+{
+  "name": "starter_motor_car",
+  "description": "BuildArena-style operation history: builds a 3-frame powered car with Pig + Engine + 2 MotorWheels, frames camera, and runs a 2.5s physics probe.",
+  "operations": [
+    {
+      "tool": "new_scene",
+      "arguments": {
+        "name": "StarterCar",
+        "flatGround": true
+      }
+    },
+    {
+      "tool": "place_parts_batch",
+      "arguments": {
+        "clearFirst": true,
+        "parts": [
+          { "x": -1, "y": 1, "partType": "WoodenFrame" },
+          { "x": 0, "y": 1, "partType": "WoodenFrame" },
+          { "x": 1, "y": 1, "partType": "WoodenFrame" },
+          { "x": 0, "y": 1, "partType": "Pig" },
+          { "x": -1, "y": 1, "partType": "Engine" },
+          { "x": -1, "y": 0, "partType": "MotorWheel" },
+          { "x": 1, "y": 0, "partType": "MotorWheel" }
+        ]
+      }
+    },
+    {
+      "tool": "frame_contraption",
+      "arguments": {
+        "padding": 3.0
+      }
+    },
+    {
+      "tool": "run_simulation_probe",
+      "arguments": {
+        "durationSeconds": 2.5,
+        "sampleInterval": 0.25,
+        "speed": 1.0,
+        "stopAfter": true,
+        "actions": [
+          { "at": 0.2, "kind": "trigger", "partType": "MotorWheel" }
+        ]
+      }
+    }
+  ]
+}

@@ -184,6 +184,7 @@ namespace Bpsim.UI
 				m_pointerInside = true;
 				SubscribeKeyboard();
 				m_view?.SetFocused(true);
+				try { Input.imeCompositionMode = IMECompositionMode.On; } catch (System.Exception) { }
 				Keyboard keyboard = Keyboard.current;
 				if (keyboard != null)
 				{
@@ -201,6 +202,7 @@ namespace Bpsim.UI
 			{
 				UnsubscribeKeyboard();
 				CancelComposition();
+				try { Input.imeCompositionMode = IMECompositionMode.Auto; } catch (System.Exception) { }
 				Keyboard keyboard = Keyboard.current;
 				if (keyboard != null)
 				{
@@ -244,19 +246,21 @@ namespace Bpsim.UI
 			{
 				return;
 			}
-			if (ForwardEditorShortcuts && Keyboard.current != null &&
-				(Keyboard.current.ctrlKey.isPressed || Keyboard.current.altKey.isPressed))
+			if (Keyboard.current != null &&
+				(Keyboard.current.ctrlKey.isPressed || Keyboard.current.leftCtrlKey.isPressed || Keyboard.current.rightCtrlKey.isPressed) &&
+				!Keyboard.current.altKey.isPressed)
 			{
 				return;
 			}
-			// 输入法提交后的一两帧里 onTextInput 可能把同一段文字再送一遍，丢掉。
-			if (Time.frameCount <= m_commitFrame + 1)
+			if (c < 0x20 || c == '\u007f')
 			{
-				return;
+				return; // 控制字符交给功能键路径，避免重复
 			}
-			if (c == '\b' || c == '\n' || c == '\r' || c == '\t' || c == '\u007f')
+			// 非 ASCII 字符（如中文输入法提交的汉字/全角标点）直接走 FinishImeComposition，避免 KeyDown 丢弃多字节字符
+			if (c > 0x7f && m_ime != null)
 			{
-				return; // 交给功能键路径，避免重复
+				m_ime.FinishImeComposition(c.ToString());
+				return;
 			}
 			SendKey(c.ToString());
 		}
@@ -274,10 +278,10 @@ namespace Bpsim.UI
 				m_ime.SetImeComposition(text);
 				return;
 			}
-			// 组合串被清空：提交或取消，这里是提交。
+			// 组合串清空时仅取消预编辑串，切勿把原始拼音强行提交；真正的上屏汉字会由 onTextInput 紧接着送入
 			if (m_composition.Length > 0)
 			{
-				m_ime.FinishImeComposition(m_composition);
+				m_ime.CancelImeComposition();
 				m_composition = string.Empty;
 				m_commitFrame = Time.frameCount;
 			}

@@ -194,6 +194,9 @@ namespace Bpsim.Parts
 		/// <summary>长按判定阈值（秒），与 BPSS <c>ConstructionUI.PartLongPressDuration</c> 一致。</summary>
 		private const float PartLongPressDuration = 0.4f;
 
+		/// <summary>触屏长按连续放置阈值（秒），与 BPLE <c>ConstructionUI</c> 的 0.4 秒口径一致。</summary>
+		public const float ContinuousPlacementHoldDuration = 0.4f;
+
 		private bool m_partPressed;
 
 		private bool m_partDragging;
@@ -220,6 +223,10 @@ namespace Bpsim.Parts
 		private bool m_rightEraseRecorded;
 		private bool m_touchPlacementPending;
 		private Vector2 m_touchPlacementStart;
+		private float m_touchHoldTime;
+		private bool m_touchContinuousPlacing;
+		private bool m_touchContinuousRecorded;
+		private Vector2Int? m_touchLastCell;
 
 		public PartDrawingSettings Settings => m_settings;
 
@@ -249,9 +256,18 @@ namespace Bpsim.Parts
 		private void OnSceneSelected(PartScene partScene)
 		{
 			CancelPartInteraction(m_partPressScene);
-			m_touchPlacementPending = false;
+			ResetTouchPlacement();
 			m_rightEraseRecorded = false;
 			m_selection.Value = partScene.State.Selection;
+		}
+
+		private void ResetTouchPlacement()
+		{
+			m_touchPlacementPending = false;
+			m_touchHoldTime = 0f;
+			m_touchContinuousPlacing = false;
+			m_touchContinuousRecorded = false;
+			m_touchLastCell = null;
 		}
 
 		public void Update(PartManager partManager)
@@ -272,7 +288,7 @@ namespace Bpsim.Parts
 				// BPLE's preview state owns the canvas gesture. Cancel a pending
 				// quickbuild press so a tap/drag cannot place a part underneath it.
 				CancelPartInteraction(partManager.ActiveScene);
-				m_touchPlacementPending = false;
+				ResetTouchPlacement();
 				m_rightEraseRecorded = false;
 				m_selecting = false;
 				return;
@@ -281,7 +297,7 @@ namespace Bpsim.Parts
 			{
 				if (mode == PartOperationMode.Select)
 				{
-					m_touchPlacementPending = false;
+					ResetTouchPlacement();
 					m_rightEraseRecorded = false;
 					UpdateSelectionState(instance);
 				}
@@ -291,7 +307,7 @@ namespace Bpsim.Parts
 				}
 				return;
 			}
-			m_touchPlacementPending = false;
+			ResetTouchPlacement();
 			m_rightEraseRecorded = false;
 			switch (mode)
 			{
@@ -331,6 +347,19 @@ namespace Bpsim.Parts
 			}
 		}
 
+		private static bool IsContinuousPlacementEnabled
+		{
+			get
+			{
+				InteractionSettings currentInteractionSettings = CurrentInteractionSettings;
+				if (currentInteractionSettings != null)
+				{
+					return currentInteractionSettings.ContinuousPlacement;
+				}
+				return true;
+			}
+		}
+
 		/// <summary>
 		/// 顶部工具栏激活了工具时，指针属于那个工具（平移/旋转/整车移动），
 		/// 快速建造要让路，否则左键会一边移动部件一边往场上贴新件。
@@ -359,8 +388,15 @@ namespace Bpsim.Parts
 			{
 				PartScene scene = partManager.ActiveScene;
 				CancelPartInteraction(scene);
-				m_touchPlacementPending = false;
+				ResetTouchPlacement();
 				EraseWithRightButton(scene, userInterface.BuildTool, pointer, previousPointer);
+				return;
+			}
+			// 指针落在已有部件上时，左键先归「部件交互」（短按旋转 / 长按拖动），
+			// 否则会一边把光标下的部件拎起来、一边又往同一格刷一个新件。
+			if (UpdatePartInteraction(partManager, userInterface, mode, out Vector2Int? fillCell))
+			{
+				ResetTouchPlacement();
 				return;
 			}
 			// 左键在擦除工具下继续擦除，其余工具（含默认的查看模式）下改为放置。
@@ -368,6 +404,8 @@ namespace Bpsim.Parts
 			bool toolErasePressed = false;
 			bool placeHeld = false;
 			bool placePressed = false;
+			bool touchContinuousActive = false;
+			bool touchContinuousJustStarted = false;
 			if (pointer.IsPressed)
 			{
 				if (mode == PartOperationMode.Erase)
@@ -377,28 +415,66 @@ namespace Bpsim.Parts
 				}
 				else
 				{
-					placeHeld = previousPointer.IsPressed;
+					placeHeld = previousPointer.IsPressed && IsContinuousPlacementEnabled;
 					placePressed = !previousPointer.IsPressed;
 				}
 			}
 			if (pointer.IsTouch && mode != PartOperationMode.Erase)
 			{
-				if (placePressed)
+				if (!pointer.HasValue || pointer.IsCanceled)
 				{
-					m_touchPlacementStart = pointer.Point;
-					m_touchPlacementPending = true;
+					ResetTouchPlacement();
+					placePressed = false;
+					placeHeld = false;
 				}
-				m_touchPlacementPending &= !pointer.IsCanceled && !SceneScreen.ExceedsDragThreshold(m_touchPlacementStart, pointer.Point, touch: true);
-				placePressed = m_touchPlacementPending && previousPointer.IsPressed && !pointer.IsPressed;
-				if (!pointer.IsPressed) m_touchPlacementPending = false;
-				placeHeld = false;
+				else if (pointer.IsPressed)
+				{
+					if (!previousPointer.IsPressed)
+					{
+						m_touchPlacementStart = pointer.Point;
+						m_touchPlacementPending = true;
+						m_touchHoldTime = 0f;
+						m_touchContinuousPlacing = false;
+						m_touchContinuousRecorded = false;
+						m_touchLastCell = null;
+					}
+					else
+					{
+						if (m_touchPlacementPending && SceneScreen.ExceedsDragThreshold(m_touchPlacementStart, pointer.Point, touch: true))
+						{
+							m_touchPlacementPending = false;
+						}
+						if (IsContinuousPlacementEnabled && !m_touchContinuousPlacing)
+						{
+							float elapsed = Time.unscaledDeltaTime;
+							if (previousPointer.HasValue && pointer.Time > previousPointer.Time)
+							{
+								elapsed = Mathf.Max(elapsed, pointer.Time - previousPointer.Time);
+							}
+							m_touchHoldTime += elapsed;
+							if (m_touchHoldTime >= ContinuousPlacementHoldDuration)
+							{
+								m_touchContinuousPlacing = true;
+								m_touchPlacementPending = false;
+								touchContinuousJustStarted = true;
+							}
+						}
+					}
+					touchContinuousActive = m_touchContinuousPlacing;
+					placePressed = touchContinuousJustStarted;
+					placeHeld = m_touchContinuousPlacing && !touchContinuousJustStarted;
+				}
+				else
+				{
+					bool tapPlace = m_touchPlacementPending && !m_touchContinuousPlacing && previousPointer.IsPressed && !pointer.IsCanceled;
+					ResetTouchPlacement();
+					placePressed = tapPlace;
+					placeHeld = false;
+				}
 			}
-			else m_touchPlacementPending = false;
-			// 指针落在已有部件上时，左键先归「部件交互」（短按旋转 / 长按拖动），
-			// 否则会一边把光标下的部件拎起来、一边又往同一格刷一个新件。
-			if (UpdatePartInteraction(partManager, userInterface, mode, out Vector2Int? fillCell))
+			else
 			{
-				return;
+				ResetTouchPlacement();
 			}
 			placePressed |= fillCell.HasValue;
 			bool erasing = toolEraseHeld || toolErasePressed;
@@ -410,6 +486,7 @@ namespace Bpsim.Parts
 			PartScene activeScene = partManager.ActiveScene;
 			Vector2 vector = SceneCamera.Instance.Camera.ScreenToWorldPoint(previousPointer.Point);
 			Vector2 vector2 = SceneCamera.Instance.Camera.ScreenToWorldPoint(pointer.Point);
+			Vector2Int currentTouchCell = Vector2Int.RoundToInt(vector2);
 			float2 gridlessOffset = float2.zero;
 			bool singleCell = toolErasePressed || placePressed;
 			if (singleCell)
@@ -458,6 +535,40 @@ namespace Bpsim.Parts
 						RotationDegrees = freeRotation,
 						Scale = new float2(1f, 1f)
 					}).WithLayer(activeScene.Unmanaged.ActiveLayer).WithAutoAlign(autoAlign);
+					if (touchContinuousActive)
+					{
+						if (!touchContinuousJustStarted && m_touchLastCell.HasValue && m_touchLastCell.Value == currentTouchCell && previousPointer.Point == pointer.Point)
+						{
+							return;
+						}
+						bool placedAny = false;
+						int4 bounds = segment.GetBounds();
+						for (int i = bounds.x; i <= bounds.z; i++)
+						{
+							for (int j = bounds.y; j <= bounds.w; j++)
+							{
+								if (!touchContinuousJustStarted && m_touchLastCell.HasValue && i == m_touchLastCell.Value.x && j == m_touchLastCell.Value.y)
+								{
+									continue;
+								}
+								if (segment.IsInside(new float2(i, j)) && activeScene.Unmanaged.CanPlaceBuildPartAt(i, j, partTypeInfo, Settings.Overlay))
+								{
+									if (!m_touchContinuousRecorded)
+									{
+										userInterface.BuildTool?.Record("连续放置部件");
+										m_touchContinuousRecorded = true;
+									}
+									placedAny |= activeScene.Unmanaged.PlacePartAt(request.WithPosition(i, j), Settings.Overlay);
+								}
+							}
+						}
+						m_touchLastCell = currentTouchCell;
+						if (placedAny)
+						{
+							activeScene.Unmanaged.Update();
+						}
+						return;
+					}
 					if (pointer.IsTouch || fillCell.HasValue)
 					{
 						int x = (int)vector2.x;

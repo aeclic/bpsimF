@@ -106,12 +106,18 @@ namespace Bpsim.Parts
 		}
 
 		/// <summary>
-		/// 推进缓动（BPSS <c>CurveController.Update()</c>）：
-		/// <c>progress += delta</c> 夹到 0-1，<c>eased = 0.5(1 - cos(π·progress))</c>，值按 eased 线性插值。
+		/// 推进缓动（BPLE <c>CurveController.Update()</c>）：
+		/// BPLE 的 FixedTimestep 为 0.02s（50Hz），每固定步递增 <c>delta</c>；按 <c>deltaTime * 50</c>
+		/// 缩放后在任意 FixedTimeStep 下与 BPLE 保持一致的展开/收回耗时。
 		/// </summary>
 		public bool Advance(float deltaTime)
 		{
-			float next = math.clamp(Progress + Delta, 0f, 1f);
+			if (Delta <= 0f || Progress >= 1f)
+			{
+				return false;
+			}
+			float stepScale = deltaTime > 0f ? deltaTime * 50f : 1f;
+			float next = math.clamp(Progress + Delta * stepScale, 0f, 1f);
 			if (math.abs(next - Progress) <= 1E-06f)
 			{
 				return false;
@@ -120,6 +126,21 @@ namespace Bpsim.Parts
 			float eased = 0.5f * (1f - math.cos(math.PI * next));
 			Value = (1f - eased) * Start + eased * End;
 			return true;
+		}
+
+		/// <summary>释放系统为本闸门动态创建的复合碰撞体原生内存。</summary>
+		public void DisposeOwnedColliders()
+		{
+			if (PendingDispose.IsCreated)
+			{
+				PendingDispose.Dispose();
+				PendingDispose = default(BlobAssetReference<Collider>);
+			}
+			if (OwnedCompound.IsCreated)
+			{
+				OwnedCompound.Dispose();
+				OwnedCompound = default(BlobAssetReference<Collider>);
+			}
 		}
 	}
 

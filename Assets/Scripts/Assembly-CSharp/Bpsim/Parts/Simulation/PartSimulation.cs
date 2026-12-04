@@ -16,8 +16,18 @@ namespace Bpsim.Parts.Simulation
 		public static void SendButtonEvent(PartButtonEvent partButtonEvent)
 		{
 			if (PartManager.Instance == null || !PartManager.Instance.IsSimulating) return;
+			EntityManager em = PartManager.Instance.System.EntityManager;
+			if (Bpsim.Mods.ModPartButtons.TryHandleButtonEvent(partButtonEvent, em))
+			{
+				return;
+			}
 			if (partButtonEvent.PartButtonType == PartButtonType.Trigger)
 			{
+				if (partButtonEvent.ButtonIndex != 0 && PartGameplayManager.Instance != null && PartGameplayManager.Instance.HasBehavior(partButtonEvent.Part))
+				{
+					PartGameplayManager.Instance.Trigger(partButtonEvent.Part, partButtonEvent.ButtonIndex);
+					return;
+				}
 				ProcessTouch(partButtonEvent.Part);
 			}
 			else if (partButtonEvent.PartButtonType == PartButtonType.Slider
@@ -29,6 +39,12 @@ namespace Bpsim.Parts.Simulation
 				&& Bpsim.Parts.Gameplay.PartGameplayManager.Instance?.Find(partButtonEvent.Part) is Bpsim.Parts.Gameplay.UmbrellaBehavior umbrella)
 			{
 				umbrella.SetAngle(partButtonEvent.SliderValue);
+			}
+			else if (partButtonEvent.PartButtonType == PartButtonType.Slider
+				&& PartGameplayManager.Instance?.Find(partButtonEvent.Part) is PartBehavior modBehavior
+				&& modBehavior.Kind == PartGameplayKind.ModCustom)
+			{
+				modBehavior.OnSliderChanged(partButtonEvent.ButtonIndex, partButtonEvent.SliderValue);
 			}
 			else if (partButtonEvent.PartButtonType == PartButtonType.Slider)
 			{
@@ -172,6 +188,7 @@ namespace Bpsim.Parts.Simulation
 				reference.EnginePower += refRO.ValueRO.Value.EnginePower;
 				reference.PowerConsumption += refRO.ValueRO.Value.PowerConsumption;
 			}
+			simulator.Value.BumpConnectedComponentsVersion();
 		}
 
 		public static void UpdateConnectedComponents(Reference<PartSimulatorUnmanaged> simulator, PartAspect.Lookup partAspectLookup, NativeDisjointSet disjointSet)
@@ -194,6 +211,7 @@ namespace Bpsim.Parts.Simulation
 				reference.EnginePower += partAspect.ExtensionData.EnginePower;
 				reference.PowerConsumption += partAspect.ExtensionData.PowerConsumption;
 			}
+			simulator.Value.BumpConnectedComponentsVersion();
 		}
 	}
 }

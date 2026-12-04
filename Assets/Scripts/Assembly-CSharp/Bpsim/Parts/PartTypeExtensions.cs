@@ -4,6 +4,10 @@ namespace Bpsim.Parts
 	{
 		public static string GetAliasName(this PartType partType)
 		{
+			if (Bpsim.Mods.ModPartRegistry.TryGetTypeDisplayName(partType, out string customName))
+			{
+				return customName;
+			}
 			return partType switch
 			{
 				PartType.Unknown => "未知", 

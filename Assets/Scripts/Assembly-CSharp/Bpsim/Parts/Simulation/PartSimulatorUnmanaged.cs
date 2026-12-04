@@ -17,7 +17,11 @@ namespace Bpsim.Parts.Simulation
 
 		private NativeList<ConnectedComponentInfo> m_connectedComponents;
 
+		private int m_connectedComponentsVersion;
+
 		private NativeParallelHashMap<Entity, Entity> m_plateOwners;
+
+		private NativeParallelHashMap<Entity, Entity> m_subBodyOwners;
 
 		private bool m_hingePlatesConnectComponents;
 
@@ -37,6 +41,13 @@ namespace Bpsim.Parts.Simulation
 
 		public NativeList<ConnectedComponentInfo> ConnectedComponents => m_connectedComponents;
 
+		public int ConnectedComponentsVersion => m_connectedComponentsVersion;
+
+		public void BumpConnectedComponentsVersion()
+		{
+			m_connectedComponentsVersion++;
+		}
+
 		internal void EnsurePlateOwners(int capacity, bool connectComponents)
 		{
 			if (m_plateOwners.IsCreated) return;
@@ -53,13 +64,45 @@ namespace Bpsim.Parts.Simulation
 
 		internal void RegisterPlateHalf(Entity half, Entity owner) => m_plateOwners.Add(half, owner);
 
-		internal Entity LogicalPart(Entity body) => m_plateOwners.IsCreated && m_plateOwners.TryGetValue(body, out Entity owner) ? owner : body;
+		/// <summary>
+		/// 登记多刚体部件（如 Mod 活塞头）的附属刚体 → 所属部件实体映射。
+		/// 附属刚体与其他部件焊接后，连通块求解器会自动把对方归入 <paramref name="owner"/> 所在连通块。
+		/// </summary>
+		public void RegisterSubBody(Entity subBody, Entity owner)
+		{
+			if (!m_subBodyOwners.IsCreated)
+			{
+				m_subBodyOwners = new NativeParallelHashMap<Entity, Entity>(32, Allocator.Persistent);
+			}
+			m_subBodyOwners[subBody] = owner;
+		}
+
+		public void UnregisterSubBody(Entity subBody)
+		{
+			if (m_subBodyOwners.IsCreated)
+			{
+				m_subBodyOwners.Remove(subBody);
+			}
+		}
+
+		internal Entity LogicalPart(Entity body)
+		{
+			if (m_subBodyOwners.IsCreated && m_subBodyOwners.TryGetValue(body, out Entity subOwner))
+			{
+				return subOwner;
+			}
+			return m_plateOwners.IsCreated && m_plateOwners.TryGetValue(body, out Entity owner) ? owner : body;
+		}
 
 		internal bool CountsAsConnection(in PhysicsConstrainedBodyPair pair, out Entity first, out Entity second)
 		{
+			bool subA = m_subBodyOwners.IsCreated && m_subBodyOwners.ContainsKey(pair.EntityA);
+			bool subB = m_subBodyOwners.IsCreated && m_subBodyOwners.ContainsKey(pair.EntityB);
 			first = LogicalPart(pair.EntityA);
 			second = LogicalPart(pair.EntityB);
-			return first != second && (m_hingePlatesConnectComponents || (first == pair.EntityA && second == pair.EntityB));
+			if (first == second) return false;
+			if (subA || subB) return true;
+			return m_hingePlatesConnectComponents || (first == pair.EntityA && second == pair.EntityB);
 		}
 
 		public void Initialize(Reference<PartSceneUnmanaged> partScene)
@@ -169,6 +212,7 @@ namespace Bpsim.Parts.Simulation
 			m_partMap.Dispose();
 			m_connectedComponents.Dispose();
 			if (m_plateOwners.IsCreated) m_plateOwners.Dispose();
+			if (m_subBodyOwners.IsCreated) m_subBodyOwners.Dispose();
 			for (int i = 0; i < m_scaledColliders.Length; i++)
 			{
 				BlobAssetReference<Collider> collider = m_scaledColliders[i];

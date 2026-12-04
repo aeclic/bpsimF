@@ -68,6 +68,9 @@ namespace Bpsim.Modding
 		/// <summary>本 Mod 自己声明的可调设置项（Mod.xml 的 &lt;Settings&gt;）。</summary>
 		public List<ModSettingSpec> settings = new List<ModSettingSpec>();
 
+		/// <summary>前置 Mod 依赖列表（Mod.xml 的 &lt;Dependencies&gt;）。</summary>
+		public List<ModDependencySpec> dependencies = new List<ModDependencySpec>();
+
 		/// <summary>标签（可选，工坊列表展示用）。</summary>
 		public List<string> tags = new List<string>();
 
@@ -77,6 +80,8 @@ namespace Bpsim.Modding
 		public bool HasPanels => panels != null && panels.Count > 0;
 
 		public bool HasSettings => settings != null && settings.Count > 0;
+
+		public bool HasDependencies => dependencies != null && dependencies.Count > 0;
 
 		/// <summary>把缺失的关键字段补齐到可用状态（不抛异常，只做最小修正）。</summary>
 		public void Normalize()
@@ -122,6 +127,23 @@ namespace Bpsim.Modding
 			{
 				settings[i]?.Normalize("setting-" + i);
 			}
+			if (dependencies == null)
+			{
+				dependencies = new List<ModDependencySpec>();
+			}
+			for (int i = dependencies.Count - 1; i >= 0; i--)
+			{
+				if (dependencies[i] == null)
+				{
+					dependencies.RemoveAt(i);
+					continue;
+				}
+				dependencies[i].Normalize();
+				if (string.IsNullOrEmpty(dependencies[i].id) && dependencies[i].guid == Guid.Empty)
+				{
+					dependencies.RemoveAt(i);
+				}
+			}
 			if (tags == null)
 			{
 				tags = new List<string>();
@@ -129,6 +151,71 @@ namespace Bpsim.Modding
 			for (int i = 0; i < panels.Count; i++)
 			{
 				panels[i]?.Normalize(id + "-panel-" + i);
+			}
+		}
+	}
+
+	/// <summary>
+	/// 前置 Mod 依赖声明（<c>Mod.xml</c> 的 <c>&lt;Dependencies&gt;&lt;Dependency .../&gt;&lt;/Dependencies&gt;</c>）。
+	/// 优先按 <see cref="guid"/> 匹配（稳定、改目录名不失效），其次按 <see cref="id"/> 匹配。
+	/// </summary>
+	[Serializable]
+	public sealed class ModDependencySpec
+	{
+		/// <summary>前置 Mod 的 id（目录规整 id，或直接写 GUID 字符串）。</summary>
+		public string id;
+
+		/// <summary>前置 Mod 的稳定 GUID（可选；若 <see cref="id"/> 本身是 GUID 也会自动解析到此字段）。</summary>
+		public Guid guid;
+
+		/// <summary>人类可读的前置 Mod 名称（缺失时用来提示玩家需要安装哪个 Mod）。</summary>
+		public string name;
+
+		/// <summary>要求的最低前置 Mod 版本（可选，形如 "1.0.0"）。空表示任意版本。</summary>
+		public string minVersion;
+
+		/// <summary>是否为可选依赖。false（默认）表示硬前置，未满足时禁止加载。</summary>
+		public bool optional;
+
+		public string DisplayName
+		{
+			get
+			{
+				if (!string.IsNullOrWhiteSpace(name)) return name.Trim();
+				if (!string.IsNullOrWhiteSpace(id)) return id.Trim();
+				return guid != Guid.Empty ? guid.ToString() : "(未命名依赖)";
+			}
+		}
+
+		public void Normalize()
+		{
+			if (!string.IsNullOrWhiteSpace(id))
+			{
+				id = id.Trim();
+				if (guid == Guid.Empty && Guid.TryParse(id, out Guid parsedFromId))
+				{
+					guid = parsedFromId;
+				}
+			}
+			else
+			{
+				id = null;
+			}
+			if (!string.IsNullOrWhiteSpace(name))
+			{
+				name = name.Trim();
+			}
+			else
+			{
+				name = null;
+			}
+			if (!string.IsNullOrWhiteSpace(minVersion))
+			{
+				minVersion = minVersion.Trim();
+			}
+			else
+			{
+				minVersion = null;
 			}
 		}
 	}

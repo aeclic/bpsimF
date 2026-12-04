@@ -127,6 +127,13 @@ namespace Bpsim.Modding
 			CollectSettings(Child(root, "Resources"), settings);
 			CollectSettings(Child(root, "Config"), settings);
 
+			// 前置 Mod 依赖：<Dependencies><Dependency id="..." guid="..." name="..." minVersion="..." optional="false"/></Dependencies>
+			// 也接受 <Requires><Require .../></Requires> 或根下直接写 <Dependency .../>
+			List<ModDependencySpec> dependencies = new List<ModDependencySpec>();
+			CollectDependencies(Child(root, "Dependencies"), dependencies);
+			CollectDependencies(Child(root, "Requires"), dependencies);
+			CollectDependencies(root, dependencies);
+
 			// 标签
 			XElement tagsNode = Child(root, "Tags");
 			if (tagsNode != null)
@@ -142,6 +149,7 @@ namespace Bpsim.Modding
 
 			m.panels = panels;
 			m.settings = settings;
+			m.dependencies = dependencies;
 			if (assemblies.Count > 0)
 			{
 				m.entryAssembly = assemblies[0];
@@ -314,6 +322,82 @@ namespace Bpsim.Modding
 					}
 				}
 				into.Add(spec);
+			}
+		}
+
+		/// <summary>
+		/// 收集前置 Mod 依赖声明（<c>&lt;Dependency&gt;</c> / <c>&lt;Require&gt;</c> / <c>&lt;Mod&gt;</c>）。
+		/// 接受属性 <c>id</c>、<c>guid</c>、<c>name</c>、<c>minVersion</c>（或 <c>version</c>）、<c>optional</c>，
+		/// 也接受把 id/guid 直接写在元素文本里。按 guid/id 去重。
+		/// </summary>
+		private static void CollectDependencies(XElement node, List<ModDependencySpec> into)
+		{
+			if (node == null)
+			{
+				return;
+			}
+			foreach (XElement elem in node.Elements())
+			{
+				string tag = elem.Name.LocalName;
+				if (!string.Equals(tag, "Dependency", StringComparison.OrdinalIgnoreCase)
+					&& !string.Equals(tag, "Require", StringComparison.OrdinalIgnoreCase)
+					&& !(string.Equals(tag, "Mod", StringComparison.OrdinalIgnoreCase)
+						&& !string.Equals(node.Name.LocalName, "Mod", StringComparison.OrdinalIgnoreCase)))
+				{
+					continue;
+				}
+				ModDependencySpec spec = new ModDependencySpec();
+				spec.id = Attribute(elem, "id");
+				if (string.IsNullOrWhiteSpace(spec.id))
+				{
+					spec.id = Attribute(elem, "modId");
+				}
+				string guidAttr = Attribute(elem, "guid");
+				if (string.IsNullOrWhiteSpace(guidAttr))
+				{
+					guidAttr = Attribute(elem, "ID");
+				}
+				if (!string.IsNullOrWhiteSpace(guidAttr) && Guid.TryParse(guidAttr.Trim(), out Guid parsedGuid))
+				{
+					spec.guid = parsedGuid;
+				}
+				spec.name = Attribute(elem, "name");
+				if (string.IsNullOrWhiteSpace(spec.name))
+				{
+					spec.name = Attribute(elem, "title");
+				}
+				spec.minVersion = Attribute(elem, "minVersion");
+				if (string.IsNullOrWhiteSpace(spec.minVersion))
+				{
+					spec.minVersion = Attribute(elem, "version");
+				}
+				spec.optional = ParseBool(Attribute(elem, "optional"), false);
+
+				// 允许简写：<Dependency>leveleditor</Dependency>
+				if (string.IsNullOrWhiteSpace(spec.id) && spec.guid == Guid.Empty && !string.IsNullOrWhiteSpace(elem.Value))
+				{
+					spec.id = elem.Value.Trim();
+				}
+				spec.Normalize();
+				if (string.IsNullOrEmpty(spec.id) && spec.guid == Guid.Empty)
+				{
+					continue;
+				}
+				bool duplicate = false;
+				for (int i = 0; i < into.Count; i++)
+				{
+					ModDependencySpec existing = into[i];
+					if ((spec.guid != Guid.Empty && existing.guid == spec.guid)
+						|| (!string.IsNullOrEmpty(spec.id) && string.Equals(existing.id, spec.id, StringComparison.OrdinalIgnoreCase)))
+					{
+						duplicate = true;
+						break;
+					}
+				}
+				if (!duplicate)
+				{
+					into.Add(spec);
+				}
 			}
 		}
 

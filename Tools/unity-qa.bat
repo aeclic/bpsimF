@@ -30,6 +30,7 @@ if /i "%SUITE%"=="LayerConnection" set "METHOD=Bpsim.EditorTools.LayerConnection
 if /i "%SUITE%"=="FreeTransform"   set "METHOD=Bpsim.EditorTools.FreeTransformQaEditor.RunBatch"
 if /i "%SUITE%"=="BpirImport"      set "METHOD=Bpsim.EditorTools.BpirImportQaEditor.RunBatch"
 if /i "%SUITE%"=="BuildToolbar"    set "METHOD=Bpsim.EditorTools.BuildToolbarQaEditor.RunBatch"
+if /i "%SUITE%"=="PartButtonList"  set "METHOD=Bpsim.EditorTools.PartButtonListQaEditor.RunBatch"
 if "%METHOD%"=="" (
   echo [unity-qa] unknown suite: %SUITE%
   exit /b 1

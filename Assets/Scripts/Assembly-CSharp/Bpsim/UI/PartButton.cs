@@ -39,6 +39,10 @@ namespace Bpsim.UI
 
 		public virtual IEnumerable<PartButton> SubButtons { get; }
 
+		internal Color DisabledColor => m_disabledColor;
+
+		internal Color EnabledColor => m_enabledColor;
+
 		protected virtual void Awake()
 		{
 			m_buttonList = PartButtonList.Instance;
@@ -63,6 +67,28 @@ namespace Bpsim.UI
 			m_partTexture.uvRect = uvRect;
 		}
 
+		/// <summary>按染色框颜色给按钮上色（未激活 / 激活态配色与 BPSS 一致）。</summary>
+		public void ApplyDyeColor(Color baseColor)
+		{
+			Color disabled = baseColor;
+			disabled.a = 0.7f;
+			Color enabled = Color.Lerp(baseColor, Color.white, 0.35f);
+			enabled.a = 0.7f;
+			SetDyeColors(disabled, enabled);
+		}
+
+		/// <summary>直接指定未激活 / 激活态染色（用于滑块展开的子按钮）。</summary>
+		public void ApplyDyeColors(Color disabled, Color enabled)
+		{
+			SetDyeColors(disabled, enabled);
+		}
+
+		protected virtual void SetDyeColors(Color disabled, Color enabled)
+		{
+			m_disabledColor = disabled;
+			m_enabledColor = enabled;
+		}
+
 		public void DisplayIndexText(string text)
 		{
 			m_indexText.text = text;
@@ -70,7 +96,11 @@ namespace Bpsim.UI
 
 		public virtual void Initialize()
 		{
-			float num = (float)m_info.ComponentRank / (float)(PartButtonList.Settings.MaxSeparationCount + 1);
+			int rank = Math.Max(0, m_info.ComponentRank);
+			int denom = m_buttonList != null
+				? Math.Max(m_buttonList.SeparatedComponentCount, 1)
+				: Math.Max(PartButtonList.Settings.MaxSeparationCount + 1, 1);
+			float num = Math.Clamp((float)rank / (float)denom, 0f, 1f);
 			float num2 = 210f + num * 60f;
 			float num3 = 2f - Math.Abs(num2 - 240f) / 60f;
 			float num4 = 0.8f * (1.5f / num3);

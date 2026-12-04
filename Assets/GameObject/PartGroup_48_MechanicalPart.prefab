@@ -550,7 +550,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2171d2842a7d3808238df159015ce9ae, type: 3}
   m_Name:
   m_EditorClassIdentifier:
-  m_name: MechanicalGate1_Sprite
+  m_name: MechanicalGate_GateSprite
 --- !u!4 &4496561639941883
 Transform:
   m_ObjectHideFlags: 0
@@ -780,7 +780,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2171d2842a7d3808238df159015ce9ae, type: 3}
   m_Name:
   m_EditorClassIdentifier:
-  m_name: MechanicalGate2_Sprite
+  m_name: MechanicalGate_GateSprite
 --- !u!4 &4201080911276602
 Transform:
   m_ObjectHideFlags: 0
@@ -1010,7 +1010,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2171d2842a7d3808238df159015ce9ae, type: 3}
   m_Name:
   m_EditorClassIdentifier:
-  m_name: MechanicalGate3_Sprite
+  m_name: MechanicalGate_GateSprite
 --- !u!4 &4838446430705495
 Transform:
   m_ObjectHideFlags: 0
@@ -1240,7 +1240,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2171d2842a7d3808238df159015ce9ae, type: 3}
   m_Name:
   m_EditorClassIdentifier:
-  m_name: MechanicalGate4_Sprite
+  m_name: MechanicalGate_GateSprite
 --- !u!4 &4885414128975425
 Transform:
   m_ObjectHideFlags: 0
@@ -1470,4 +1470,4 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2171d2842a7d3808238df159015ce9ae, type: 3}
   m_Name:
   m_EditorClassIdentifier:
-  m_name: MechanicalGate5_Sprite
+  m_name: MechanicalGate_GateSprite

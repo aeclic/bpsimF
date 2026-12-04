@@ -443,6 +443,7 @@ namespace Bpsim.Parts
 
 		public static bool IsTriggerable(PartTypeInfo typeInfo)
 		{
+			if (Bpsim.Mods.ModPartButtons.HasButtonsFor(typeInfo)) return true;
 			if (typeInfo.PartType == PartType.Kicker && typeInfo.PartIndex == 9000) return false;
 			typeInfo = PartVariants.Resolve(typeInfo);
 			switch (typeInfo.PartType)
@@ -490,7 +491,7 @@ namespace Bpsim.Parts
 			case PartType.SmallWheel:
 				return typeInfo.PartIndex == 7;
 			case PartType.ElectricalPart:
-				return typeInfo.PartIndex == 4 || typeInfo.PartIndex == 5 || typeInfo.PartIndex == 21 ||
+				return typeInfo.PartIndex == 4 || typeInfo.PartIndex == 5 || typeInfo.PartIndex == 11 || typeInfo.PartIndex == 21 ||
 					(typeInfo.PartIndex >= 42 && typeInfo.PartIndex <= 44) || typeInfo.PartIndex == 46 || typeInfo.PartIndex == 47;
 			case PartType.MechanicalPart:
 				// 0-4 = MechanicalGate1-5：点击开合闸门（BPSS MechanicalGate.OnTouch）。
@@ -522,6 +523,11 @@ namespace Bpsim.Parts
 
 		public static bool IsTriggerable(PartAspect partAspect)
 		{
+			if (PartManager.Instance != null && PartManager.Instance.System != null
+				&& Bpsim.Mods.ModPartButtons.TryIsTriggerable(partAspect, PartManager.Instance.System.EntityManager, out bool modResult))
+			{
+				return modResult;
+			}
 			if (Sandbag.IsSandbag(partAspect.BaseTypeInfo.PartType))
 			{
 				EntityManager em = PartManager.Instance.System.EntityManager;
@@ -545,7 +551,16 @@ namespace Bpsim.Parts
 
 		public static bool IsEnabled(Entity part, EntityManager entityManager)
 		{
+			return IsEnabled(part, entityManager, 0);
+		}
+
+		public static bool IsEnabled(Entity part, EntityManager entityManager, int buttonIndex)
+		{
 			if (!entityManager.Exists(part)) return false;
+			if (Bpsim.Mods.ModPartButtons.TryIsEnabled(part, buttonIndex, entityManager, out bool modEnabled))
+			{
+				return modEnabled;
+			}
 			if (entityManager.HasComponent<BalloonBody>(part))
 			{
 				var body = entityManager.GetComponentData<BalloonBody>(part);
@@ -558,7 +573,7 @@ namespace Bpsim.Parts
 			}
 			if (Gameplay.PartGameplayManager.Instance != null && Gameplay.PartGameplayManager.Instance.HasBehavior(part))
 			{
-				return Gameplay.PartGameplayManager.Instance.IsEnabled(part);
+				return Gameplay.PartGameplayManager.Instance.IsEnabled(part, buttonIndex);
 			}
 			if (entityManager.HasComponent<FanPropeller>(part))
 			{
@@ -597,6 +612,18 @@ namespace Bpsim.Parts
 
 		public static IEnumerable<PartTriggerButtonInfo> GetTriggerButtonInfo(PartAspect partAspect)
 		{
+			if (PartManager.Instance != null && PartManager.Instance.System != null)
+			{
+				List<PartTriggerButtonInfo> customButtons = new List<PartTriggerButtonInfo>();
+				if (Bpsim.Mods.ModPartButtons.TryCollectTriggerButtons(partAspect, PartManager.Instance.System.EntityManager, customButtons))
+				{
+					for (int i = 0; i < customButtons.Count; i++)
+					{
+						yield return customButtons[i];
+					}
+					yield break;
+				}
+			}
 			PartType partType = partAspect.PartType;
 			if (partType == PartType.JetEngine)
 			{
@@ -613,6 +640,13 @@ namespace Bpsim.Parts
 			}
 			if (partType == PartType.ElectricalPart && partAspect.BaseTypeInfo.PartIndex == 11)
 			{
+				yield break;
+			}
+			if (partType == PartType.MechanicalPart)
+			{
+				// BPLE 基准：MechanicalGate 继承 BasePart.GetTriggerButtonInfo()，
+				// EffectDirection=Right(0)、按 ConnectedComponent 分组、HasOnOffToggle=false。
+				yield return new PartTriggerButtonInfo(PartButtonType.Trigger, 0, partType, 0, partAspect.ConnectedComponent, consistent: false);
 				yield break;
 			}
 			if (partType == PartType.Umbrella)
@@ -634,12 +668,12 @@ namespace Bpsim.Parts
 			}
 			else if (partType == PartType.Fan || partType == PartType.Propeller || partType == PartType.Rotor)
 			{
-				yield return new PartTriggerButtonInfo(PartButtonType.Trigger, 0, partAspect.PartType, partAspect.Rotation, 0);
+				yield return new PartTriggerButtonInfo(PartButtonType.Trigger, 0, partAspect.PartType, partAspect.Rotation, partAspect.ConnectedComponent);
 			}
 			else
 			{
 				PartTypeInfo baseType = partAspect.BaseTypeInfo;
-				var button = new PartButtonInfo(PartButtonType.Trigger, 0, partType, partAspect.PartIndex, 0);
+				var button = new PartButtonInfo(PartButtonType.Trigger, 0, partType, partAspect.PartIndex, partAspect.ConnectedComponent);
 				bool propulsion = IsBracketMountedPropulsion(baseType);
 				button.DirectionRotation = baseType.PartType switch
 				{
@@ -654,13 +688,26 @@ namespace Bpsim.Parts
 
 		public static IEnumerable<PartSliderButtonInfo> GetSliderButtonInfo(PartAspect partAspect)
 		{
+			if (PartManager.Instance != null && PartManager.Instance.System != null)
+			{
+				List<PartSliderButtonInfo> customSliders = new List<PartSliderButtonInfo>();
+				if (Bpsim.Mods.ModPartButtons.TryCollectSliderButtons(partAspect, PartManager.Instance.System.EntityManager, customSliders))
+				{
+					for (int i = 0; i < customSliders.Count; i++)
+					{
+						yield return customSliders[i];
+					}
+					yield break;
+				}
+			}
 			if (partAspect.BaseTypeInfo.PartType == PartType.MechanicalPart && partAspect.BaseTypeInfo.PartIndex == 4)
 			{
 				EntityManager manager = PartManager.Instance.System.EntityManager;
 				if (manager.HasComponent<MechanicalGate>(partAspect.Entity))
 				{
 					var gate = manager.GetComponentData<MechanicalGate>(partAspect.Entity);
-					yield return new PartSliderButtonInfo(PartButtonType.Slider, 1, PartType.MechanicalPart, 4,
+					// BPLE 基准：PartIndex=0，与同连通块的 Trigger(ButtonIndex=0, PartIndex=0) 相邻排布。
+					yield return new PartSliderButtonInfo(PartButtonType.Slider, 1, PartType.MechanicalPart, 0,
 						partAspect.ConnectedComponent, new PartSliderButton.Range(gate.TargetLength, 1f, 0.1f, 8f, 0.1f, 0.01f));
 				}
 				yield break;

@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using Bpsim.Collections;
 using Bpsim.Parts;
 using Bpsim.Parts.Simulation;
 using Bpsim.Rendering;
 using Unity.Entities;
+using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -144,7 +146,33 @@ namespace Bpsim.UI
 
 		private Dictionary<PartButtonInfo, ButtonSpriteInfo> m_spriteInfoMap;
 
+		// 与 BPSS UIPartButtonList 一致：染色框内开关/变阻器/Vcc 排在普通按钮前面，
+		// rank 仅编码 (框颜色, 所属载具)，同载具同框色同类元件自动合并为同一颗变色按钮。
+		private const int DyedRankBase = -100000000;
+		private const int DyedColorStride = 64;
+		private const string QwertyOrder = "QWERTYUIOPASDFGHJKLZXCVBNM";
+
 		private Dictionary<(Entity, int), ButtonState> m_buttonStateMap;
+
+		private int m_lastComponentsVersion = -1;
+
+		private int m_lastScreenWidth;
+
+		private int m_lastScreenHeight;
+
+		private int m_separatedComponentCount = 1;
+
+		private int m_lastRowCount;
+
+		private int m_lastColumnCount;
+
+		private ButtonSettings m_subscribedSettings;
+
+		internal int SeparatedComponentCount => m_separatedComponentCount;
+
+		internal int LastRowCount => m_lastRowCount;
+
+		internal int LastColumnCount => m_lastColumnCount;
 
 		public bool NeedsUpdate
 		{
@@ -185,6 +213,13 @@ namespace Bpsim.UI
 		private void Awake()
 		{
 			Instance = this;
+			if (transform is RectTransform rootRect)
+			{
+				rootRect.anchorMin = Vector2.zero;
+				rootRect.anchorMax = Vector2.one;
+				rootRect.offsetMin = Vector2.zero;
+				rootRect.offsetMax = Vector2.zero;
+			}
 			m_comparer = new ButtonComparer();
 			m_currentButtons = new List<PartButton>();
 			m_triggerButtonPool = new List<PartTriggerButton>();
@@ -192,6 +227,34 @@ namespace Bpsim.UI
 			m_componentHeap = new Heap<(int, int)>();
 			m_buttonInfoMap = new Dictionary<PartButtonInfo, int>();
 			m_buttonStateMap = new Dictionary<(Entity, int), ButtonState>();
+			if (UserSettings.Instance != null && UserSettings.Instance.ButtonSettings != null)
+			{
+				m_subscribedSettings = UserSettings.Instance.ButtonSettings;
+				m_subscribedSettings.PropertyChanged += OnSettingsPropertyChanged;
+			}
+		}
+
+		private void OnDestroy()
+		{
+			if (m_subscribedSettings != null)
+			{
+				m_subscribedSettings.PropertyChanged -= OnSettingsPropertyChanged;
+				m_subscribedSettings = null;
+			}
+			if (Instance == this)
+			{
+				Instance = null;
+			}
+		}
+
+		private void OnSettingsPropertyChanged(object sender, PropertyChangedEventArgs args)
+		{
+			m_needsUpdate = true;
+		}
+
+		public void RefreshButtons()
+		{
+			UpdateButtons();
 		}
 
 		public void Initialize()
@@ -233,8 +296,10 @@ namespace Bpsim.UI
 			AddSingleButton(texture, PartType.SmallWheel, 7, "PartButton_MotorWheel");
 			AddVariantButtons(PartType.StickyWheel, 8, "PartButton_StickyWheel");
 			AddVariantButtons(PartType.Gearbox, 6, "PartButton_Gearbox");
-			// 机械闸门 0-4（BPSS MechanicalGate1-5）。
+			// 机械闸门 0-4（BPLE MechanicalGate1-5）。
 			AddVariantButtons(PartType.MechanicalPart, 5, "PartButton_MechanicalGate");
+			map[new PartButtonInfo(PartButtonType.Slider, 1, PartType.MechanicalPart, 0, -1)] =
+				map[GetButtonInfo(PartType.MechanicalPart, 0)];
 			map[new PartButtonInfo(PartButtonType.Slider, 1, PartType.MechanicalPart, 4, -1)] =
 				map[GetButtonInfo(PartType.MechanicalPart, 4)];
 			// 沙袋三档共用一个图标（BPSS 里沙袋贴图一致，只有配重数量不同）。
@@ -253,8 +318,10 @@ namespace Bpsim.UI
 			map.Add(new PartButtonInfo(PartButtonType.Trigger, 4, PartType.JetEngine, -1, -1), BuildSpriteInfo(texture, "PartButton_ValveFuelTube"));
 			// 特殊蛋 1-5 与普通蛋 0 共用蛋图标（BPSS Egg / AlienEgg 同一张）。
 			AddVariantButtons(PartType.Egg, 6, "PartButton_Egg");
-			// 电路件里只有 4/5/21 可点：4 Switch、5 SPDT Switch、21 Vcc。
+			// 电路件里可操作的有：4 Switch、5 SPDT Switch、11 VariableResistor（滑块）、21 Vcc。
 			AddVariantButtons(PartType.ElectricalPart, 22, "PartButton_VariableResistor");
+			map[new PartButtonInfo(PartButtonType.Slider, 0, PartType.ElectricalPart, 11, -1)] =
+				BuildSpriteInfo(texture, "PartButton_VariableResistor");
 			AddSingleButton(texture, PartType.ElectricalPart, 4, "PartButton_Switch");
 			AddSingleButton(texture, PartType.ElectricalPart, 5, "PartButton_SPDTSwitch");
 			AddSingleButton(texture, PartType.ElectricalPart, 21, "PartButton_Vcc");
@@ -358,10 +425,19 @@ namespace Bpsim.UI
 		private void Update()
 		{
 			if (PartManager.Instance == null || !PartManager.Instance.IsSimulating) return;
+			PartSimulator simulator = PartManager.Instance.PartSimulator;
+			if (simulator != null && simulator.UnmanagedRef.Value.ConnectedComponentsVersion != m_lastComponentsVersion)
+			{
+				m_needsUpdate = true;
+			}
 			if (m_needsUpdate)
 			{
 				m_needsUpdate = false;
 				UpdateButtons();
+			}
+			else if (Screen.width != m_lastScreenWidth || Screen.height != m_lastScreenHeight)
+			{
+				RenderButtons();
 			}
 			Keyboard keyboard = ControlKeyboard;
 			if (keyboard == null) return;
@@ -375,7 +451,16 @@ namespace Bpsim.UI
 					page = digit;
 					break;
 				}
-				SelectShortcut(letter, page);
+				int slot = letter;
+				if (Settings.ButtonIndexQwerty)
+				{
+					int displayIndex = QwertyOrder.IndexOf((char)('A' + letter));
+					if (displayIndex >= 0)
+					{
+						slot = displayIndex;
+					}
+				}
+				SelectShortcut(slot, page);
 				break;
 			}
 		}
@@ -419,8 +504,10 @@ namespace Bpsim.UI
 		private void CreateButtons()
 		{
 			Reference<PartSimulatorUnmanaged> unmanagedRef = PartManager.Instance.PartSimulator.UnmanagedRef;
+			m_lastComponentsVersion = unmanagedRef.Value.ConnectedComponentsVersion;
 			int length = unmanagedRef.Value.ConnectedComponents.Length;
 			int num = Math.Min(Settings.MaxSeparationCount, length);
+			m_separatedComponentCount = Math.Max(1, Math.Min(num + 1, Math.Max(length, 1)));
 			m_componentHeap.Clear();
 			m_componentHeap.PushRange(GetComponentInfo(unmanagedRef));
 			int[] array = new int[length];
@@ -429,12 +516,13 @@ namespace Bpsim.UI
 			{
 				array[m_componentHeap.Pop().Item2] = i;
 			}
+			EntityManager entityManager = PartManager.Instance.System.EntityManager;
 			m_buttonInfoMap.Clear();
 			bool[] array2 = new bool[m_currentButtons.Count];
 			List<PartButton> list = new List<PartButton>(m_currentButtons.Count);
 			foreach (Entity part in unmanagedRef.Value.Parts)
 			{
-				PartAspect aspect = PartManager.Instance.System.EntityManager.GetAspect<PartAspect>(part);
+				PartAspect aspect = entityManager.GetAspect<PartAspect>(part);
 				if (!BasePart.IsTriggerable(aspect) || IsTntButtonHidden(part))
 				{
 					continue;
@@ -442,8 +530,10 @@ namespace Bpsim.UI
 				foreach (PartButtonInfo item in GetAllButtonInfo(aspect))
 				{
 					PartButtonInfo current2 = item;
-					int componentRank = array[current2.ComponentIndex];
-					current2.ComponentRank = componentRank;
+					int componentRank = (current2.ComponentIndex >= 0 && current2.ComponentIndex < length)
+						? array[current2.ComponentIndex]
+						: num;
+					current2.ComponentRank = ResolveButtonRank(entityManager, part, aspect.BaseTypeInfo, componentRank);
 					if (!m_buttonInfoMap.TryGetValue(current2, out var value))
 					{
 						value = list.Count;
@@ -473,7 +563,7 @@ namespace Bpsim.UI
 			array2 = new bool[list.Count];
 			foreach (Entity part2 in unmanagedRef.Value.Parts)
 			{
-				PartAspect aspect2 = PartManager.Instance.System.EntityManager.GetAspect<PartAspect>(part2);
+				PartAspect aspect2 = entityManager.GetAspect<PartAspect>(part2);
 				if (!BasePart.IsTriggerable(aspect2) || IsTntButtonHidden(part2))
 				{
 					continue;
@@ -481,8 +571,10 @@ namespace Bpsim.UI
 				foreach (PartTriggerButtonInfo item2 in BasePart.GetTriggerButtonInfo(aspect2))
 				{
 					PartButtonInfo value3 = item2.Value;
-					int componentRank2 = array[value3.ComponentIndex];
-					value3.ComponentRank = componentRank2;
+					int componentRank2 = (value3.ComponentIndex >= 0 && value3.ComponentIndex < length)
+						? array[value3.ComponentIndex]
+						: num;
+					value3.ComponentRank = ResolveButtonRank(entityManager, part2, aspect2.BaseTypeInfo, componentRank2);
 					int num2 = m_buttonInfoMap[value3];
 					PartTriggerButton partTriggerButton = list[num2] as PartTriggerButton;
 					if (partTriggerButton == null)
@@ -504,8 +596,10 @@ namespace Bpsim.UI
 				foreach (PartSliderButtonInfo item3 in BasePart.GetSliderButtonInfo(aspect2))
 				{
 					PartButtonInfo value4 = item3.Value;
-					int componentRank3 = array[value4.ComponentIndex];
-					value4.ComponentRank = componentRank3;
+					int componentRank3 = (value4.ComponentIndex >= 0 && value4.ComponentIndex < length)
+						? array[value4.ComponentIndex]
+						: num;
+					value4.ComponentRank = ResolveButtonRank(entityManager, part2, aspect2.BaseTypeInfo, componentRank3);
 					int num3 = m_buttonInfoMap[value4];
 					PartSliderButton partSliderButton = list[num3] as PartSliderButton;
 					if (partSliderButton == null)
@@ -568,6 +662,10 @@ namespace Bpsim.UI
 		/// </remarks>
 		internal static bool HasSprite(Dictionary<PartButtonInfo, ButtonSpriteInfo> map, PartButtonInfo buttonInfo)
 		{
+			if (Bpsim.Mods.ModPartButtons.TryResolveSprite(buttonInfo, out _))
+			{
+				return true;
+			}
 			if (map == null)
 			{
 				return false;
@@ -593,11 +691,10 @@ namespace Bpsim.UI
 		{
 			buttonInfo.ComponentRank = -1;
 			buttonInfo.PartType = GetBasePartType(buttonInfo.PartType);
-			// 先按 (类型, 索引) 精确查；查不到再退回「同类型任意索引」。
-			// 退回分支覆盖的是索引漂移：扇叶/螺旋桨/旋翼的按钮索引取自部件的
-			// <c>Rotation</c>（八向放置时可能是 4-7），以及后续新增的变体索引 ——
-			// 以前这种情况直接落进 else，按钮就只剩一块底板没有贴图。
-			if (FindSpriteInfo(buttonInfo, out var spriteInfo)
+			// 先查 Mod 注册的自定义按钮图标（支持 Mod 图集与独立 Texture2D）；
+			// 再按 (类型, 索引) 精确查原版图集；最后退回「同类型任意索引」。
+			if (Bpsim.Mods.ModPartButtons.TryResolveSprite(buttonInfo, out var spriteInfo)
+				|| FindSpriteInfo(buttonInfo, out spriteInfo)
 				|| FindSpriteInfo(buttonInfo.PartType, out _, out spriteInfo))
 			{
 				int direction = buttonInfo.DirectionRotation;
@@ -613,19 +710,39 @@ namespace Bpsim.UI
 
 		public void RenderButtons()
 		{
+			m_lastScreenWidth = Screen.width;
+			m_lastScreenHeight = Screen.height;
 			if (m_currentButtons.Count == 0)
 			{
+				m_lastRowCount = 0;
+				m_lastColumnCount = 0;
+				if (m_scrollView != null)
+				{
+					RectTransform emptyContent = m_scrollView.content;
+					RectTransform emptyScroll = (RectTransform)m_scrollView.transform;
+					emptyContent.sizeDelta = new Vector2(emptyContent.sizeDelta.x, 0f);
+					emptyScroll.sizeDelta = new Vector2(emptyScroll.sizeDelta.x, 0f);
+				}
 				return;
 			}
 			foreach (PartButton currentButton in m_currentButtons)
 			{
 				currentButton.Initialize();
 			}
+			// 开关染色分离：染色框内开关/变阻器/Vcc 按钮按框颜色染色。
+			foreach (PartButton currentButton in m_currentButtons)
+			{
+				if (TryGetDyeColor(currentButton, out Color dyeColor))
+				{
+					currentButton.ApplyDyeColor(dyeColor);
+				}
+			}
 			m_currentButtons.Sort(m_comparer);
 			bool displayButtonIndex = Settings.DisplayButtonIndex;
+			bool buttonIndexQwerty = Settings.ButtonIndexQwerty;
 			for (int i = 0; i < m_currentButtons.Count; i++)
 			{
-				char c = (char)(65 + i % 26);
+				char c = buttonIndexQwerty ? QwertyOrder[i % 26] : (char)(65 + i % 26);
 				char c2 = (char)(48 + i / 26);
 				bool showIndex = displayButtonIndex || m_currentButtons[i].Info.PartType == PartType.JetEngine;
 				string text = showIndex && i < 260 ? i < 26 ? c.ToString() : c.ToString() + c2 : string.Empty;
@@ -636,9 +753,12 @@ namespace Bpsim.UI
 			{
 				num += 1 + currentButton2.SubButtonCount;
 			}
-			float num2 = 1029.375f * ((float)Screen.width / (float)Screen.height);
+			float aspectRatio = (Screen.width > 0 && Screen.height > 0)
+				? (float)Screen.width / (float)Screen.height
+				: 16f / 9f;
+			float num2 = 1029.375f * aspectRatio;
 			int j;
-			for (j = 1; num > j * (int)(num2 / GetPadding(j + 1)); j++)
+			for (j = 1; num > j * Math.Max(1, (int)(num2 / GetPadding(j + 1))); j++)
 			{
 			}
 			float num3 = GetPadding(j);
@@ -646,8 +766,10 @@ namespace Bpsim.UI
 			int num4 = num / j + ((num % j != 0) ? 1 : 0);
 			if (Settings.LayoutMode == 1 && j > 1)
 			{
-				num4 = Math.Max(num4, (int)(num2 / num3));
+				num4 = Math.Max(num4, Math.Max(1, (int)(num2 / num3)));
 			}
+			m_lastRowCount = j;
+			m_lastColumnCount = num4;
 			float num5 = Math.Clamp(num2 / (float)num4, min, num3);
 			float num6 = num5 / 240f;
 			Vector3 localScale = new Vector3(num6, num6, 1f);
@@ -655,8 +777,14 @@ namespace Bpsim.UI
 			float num8 = 10f;
 			RectTransform content = m_scrollView.content;
 			RectTransform rectTransform = (RectTransform)m_scrollView.transform;
-			content.sizeDelta = new Vector2(content.sizeDelta.x, (float)j * num5 + num8);
-			rectTransform.sizeDelta = new Vector2(rectTransform.sizeDelta.x, Math.Min((float)j * num5 + num8, 360f * Settings.ScrollViewHeightScale));
+			float contentHeight = (float)j * num5 + num8;
+			float scrollHeight = Math.Min(contentHeight, 360f * Math.Max(Settings.ScrollViewHeightScale, 0.2f));
+			content.sizeDelta = new Vector2(content.sizeDelta.x, contentHeight);
+			rectTransform.sizeDelta = new Vector2(rectTransform.sizeDelta.x, scrollHeight);
+			if (contentHeight <= scrollHeight + 0.5f)
+			{
+				content.anchoredPosition = new Vector2(content.anchoredPosition.x, 0f);
+			}
 			foreach (PartButton currentButton3 in m_currentButtons)
 			{
 				float num9 = (float)(-(num4 - 1)) / 2f + (float)(num7 % num4);
@@ -681,7 +809,7 @@ namespace Bpsim.UI
 			}
 			static float GetPadding(int n)
 			{
-				return (float)Math.Max(200 - 20 * n, 140) * Settings.ButtonScale;
+				return (float)Math.Max(200 - 20 * n, 140) * Math.Max(Settings.ButtonScale, 0.2f);
 			}
 		}
 
@@ -778,6 +906,97 @@ namespace Bpsim.UI
 				partType = PartType.Engine;
 			}
 			return partType;
+		}
+
+		/// <summary>开关染色分离默认开启（与 BPSS 一致）。</summary>
+		private static bool SwitchColorSeparateEnabled
+		{
+			get
+			{
+				return UserSettings.Instance == null
+					|| UserSettings.Instance.ButtonSettings == null
+					|| UserSettings.Instance.ButtonSettings.SwitchColorSeparate;
+			}
+		}
+
+		/// <summary>判断是否属于 BPSS「染色框内变色分离」的电路控件（开关 / 单刀双掷 / 滑动变阻器 / Vcc）。</summary>
+		private static bool IsDyeablePartType(PartTypeInfo baseType)
+		{
+			if (baseType.PartType != PartType.ElectricalPart)
+			{
+				return false;
+			}
+			int index = baseType.PartIndex;
+			return index == 4 || index == 5 || index == 11 || index == 21;
+		}
+
+		private static bool IsDyedSwitch(EntityManager em, Entity part, PartTypeInfo baseType, out Color frameColor)
+		{
+			frameColor = Color.white;
+			if (!IsDyeablePartType(baseType) || !em.Exists(part) || !em.HasComponent<PartContainerValue>(part))
+			{
+				return false;
+			}
+			Entity container = em.GetComponentData<PartContainerValue>(part).Value;
+			if (container == Entity.Null || !em.Exists(container) || !em.HasComponent<ColoredFrame>(container))
+			{
+				return false;
+			}
+			float4 c = em.GetComponentData<ColoredFrame>(container).Color;
+			frameColor = new Color(c.x, c.y, c.z, c.w);
+			return true;
+		}
+
+		private static bool IsDyedSwitch(EntityManager em, Entity part, out Color frameColor)
+		{
+			frameColor = Color.white;
+			if (!em.Exists(part) || !em.HasComponent<PartTypeValue>(part))
+			{
+				return false;
+			}
+			return IsDyedSwitch(em, part, em.GetComponentData<PartTypeValue>(part).BaseValue, out frameColor);
+		}
+
+		/// <summary>按 HSV 量化染色框颜色（色相为主序，饱和度/明度区分不同深浅），与 BPSS 一致。</summary>
+		private static int DyeColorKey(Color color)
+		{
+			Color.RGBToHSV(color, out float h, out float s, out float v);
+			int hue = Mathf.Clamp(Mathf.RoundToInt(h * 359f), 0, 359);
+			int sat = Mathf.Clamp(Mathf.RoundToInt(s * 31f), 0, 31);
+			int val = Mathf.Clamp(Mathf.RoundToInt(v * 31f), 0, 31);
+			return (hue * 32 + sat) * 32 + val;
+		}
+
+		private static int DyeComponentKey(int componentRank)
+		{
+			return Mathf.Clamp(componentRank, 0, DyedColorStride - 1);
+		}
+
+		private static int ResolveButtonRank(EntityManager em, Entity part, PartTypeInfo baseType, int defaultRank)
+		{
+			if (!SwitchColorSeparateEnabled || !IsDyedSwitch(em, part, baseType, out Color frameColor))
+			{
+				return defaultRank;
+			}
+			return DyedRankBase + DyeColorKey(frameColor) * DyedColorStride + DyeComponentKey(defaultRank);
+		}
+
+		private static bool TryGetDyeColor(PartButton button, out Color color)
+		{
+			color = Color.white;
+			if (!SwitchColorSeparateEnabled || button == null || PartManager.Instance == null)
+			{
+				return false;
+			}
+			EntityManager em = PartManager.Instance.System.EntityManager;
+			foreach (Entity part in button.Parts)
+			{
+				if (IsDyedSwitch(em, part, out color))
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 	}
 }

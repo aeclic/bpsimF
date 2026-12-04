@@ -30,6 +30,8 @@ namespace Bpsim.Parts
 
 		public Dictionary<PartTypeInfo, PartExtensionData> PartExtensionMap => m_partExtensionMap;
 
+		public Transform RuntimePartListRoot => m_runtimePartList != null ? m_runtimePartList.transform : null;
+
 		/// <summary>
 		/// 取部件的物理参数（质量/动力/连接强度）。
 		/// </summary>
@@ -121,6 +123,7 @@ namespace Bpsim.Parts
 		{
 			// 部件目录要重建了：旧变体连同它们的登记一起作废（Mod 会在重建后重新登记）。
 			PartVariants.Clear();
+			Bpsim.Mods.ModPartRegistry.ClearRuntimeTemplates();
 			PartCollection<ManagedPart> partCollection = new PartCollection<ManagedPart>();
 			for (int i = 0; i < m_resources.PartGroups.Count; i++)
 			{

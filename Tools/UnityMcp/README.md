@@ -35,6 +35,8 @@ tool_timeout_sec = 120
 
 在 `unityMCP` 工具列表中检查 Unity Editor 状态，再执行所需的资产、场景、脚本、测试或构建操作。Coplay 工具直接连接 Unity Editor。
 
+进入 Play Mode 时，项目会关闭 MCP for Unity 配置面板，避免本地服务不可达时，面板每两秒同步探测一次并阻塞主线程。MCP 会话可继续使用。需要配置连接时，可在 Edit Mode 从 `Window > MCP for Unity` 重新打开面板。
+
 Coplay 工具文档：[Tool reference](https://coplaydev.github.io/unity-mcp/reference/tools)。
 
 ## 兼容层：旧方法名，新传输

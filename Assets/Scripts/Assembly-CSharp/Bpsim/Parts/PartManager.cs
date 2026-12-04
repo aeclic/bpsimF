@@ -67,6 +67,8 @@ namespace Bpsim.Parts
 
 		public PartScene ActiveScene => m_activeScene;
 
+		internal IReadOnlyDictionary<int, PartScene> Scenes => m_sceneMap;
+
 		public PartFactory Factory => m_factory;
 
 		public PartSimulator PartSimulator => m_partSimulator;

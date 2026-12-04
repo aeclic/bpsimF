@@ -566,7 +566,10 @@ namespace Vuplex.WebView {
 
         void _handleTrialExpired() {
 
-            _view.Material = new Material(Resources.Load<Material>("TrialExpiredMaterial"));
+            if (_view == null) {
+                return;
+            }
+            _view.Material = _viewMaterial != null ? _viewMaterial : VXUtils.CreateDefaultMaterial();
         }
 
         protected async Task _initBase(Rect rect, bool preferNative2DMode = false) {

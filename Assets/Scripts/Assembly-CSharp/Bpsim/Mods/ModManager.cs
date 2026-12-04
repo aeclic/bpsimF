@@ -126,7 +126,8 @@ namespace Bpsim.Mods
 
 			AttachEcs();
 
-			foreach (ModPackage pkg in Packages)
+			List<ModPackage> ordered = ModDependencyResolver.SortByLoadOrder(Packages);
+			foreach (ModPackage pkg in ordered)
 			{
 				if (pkg.Enabled)
 				{
@@ -223,17 +224,91 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
-			m_config.SetEnabled(pkg.Guid, enabled);
-			m_config.Save(ModPaths.ConfigPath);
 			if (enabled)
 			{
+				// 先检查硬前置：缺失或版本过低则拒绝启用；已安装但未启用则自动按拓扑顺序启用前置 Mod。
+				if (!ModDependencyResolver.CollectRequiredPrerequisites(pkg, Packages, out List<ModPackage> prereqs, out string blockingError))
+				{
+					pkg.Enabled = false;
+					pkg.State = ModState.Incompatible;
+					pkg.Error = blockingError;
+					m_config.SetEnabled(pkg.Guid, false);
+					m_config.Save(ModPaths.ConfigPath);
+					ModEcsBridge.UpdateOne(pkg);
+					Toast(pkg.DisplayName + "：" + blockingError);
+					Changed?.Invoke();
+					return;
+				}
+
+				List<string> autoEnabledNames = new List<string>();
+				for (int i = 0; i < prereqs.Count; i++)
+				{
+					ModPackage prereq = prereqs[i];
+					if (prereq == null) continue;
+					if (!prereq.Enabled || !prereq.IsLoaded)
+					{
+						if (!prereq.Enabled)
+						{
+							m_config.SetEnabled(prereq.Guid, true);
+							prereq.Enabled = true;
+							autoEnabledNames.Add(prereq.DisplayName);
+						}
+						LoadPackage(prereq);
+						ModEcsBridge.UpdateOne(prereq);
+						if (!prereq.IsLoaded)
+						{
+							pkg.Enabled = false;
+							pkg.State = ModState.Incompatible;
+							pkg.Error = "前置 Mod 加载失败：" + prereq.DisplayName
+								+ (string.IsNullOrEmpty(prereq.Error) ? "" : "（" + prereq.Error + "）");
+							m_config.SetEnabled(pkg.Guid, false);
+							m_config.Save(ModPaths.ConfigPath);
+							ModEcsBridge.UpdateOne(pkg);
+							Toast(pkg.DisplayName + "：" + pkg.Error);
+							Changed?.Invoke();
+							return;
+						}
+					}
+				}
+
+				m_config.SetEnabled(pkg.Guid, true);
+				m_config.Save(ModPaths.ConfigPath);
 				pkg.Enabled = true;
 				LoadPackage(pkg);
+				if (autoEnabledNames.Count > 0 && pkg.IsLoaded)
+				{
+					Toast("已自动启用前置 Mod：" + string.Join("、", autoEnabledNames.ToArray()));
+				}
 			}
 			else
 			{
+				// 禁用前置 Mod 时，先级联卸载并停用依赖它的硬下游 Mod，避免悬空状态。
+				List<ModPackage> dependents = ModDependencyResolver.CollectHardDependents(pkg, Packages);
+				List<string> disabledDependents = new List<string>();
+				for (int i = 0; i < dependents.Count; i++)
+				{
+					ModPackage dep = dependents[i];
+					if (dep != null && (dep.Enabled || dep.IsLoaded))
+					{
+						UnloadPackage(dep);
+						dep.Enabled = false;
+						dep.State = ModState.Discovered;
+						dep.Error = "前置 Mod 已禁用：" + pkg.DisplayName;
+						m_config.SetEnabled(dep.Guid, false);
+						ModEcsBridge.UpdateOne(dep);
+						disabledDependents.Add(dep.DisplayName);
+					}
+				}
+
+				m_config.SetEnabled(pkg.Guid, false);
+				m_config.Save(ModPaths.ConfigPath);
 				UnloadPackage(pkg);
 				pkg.Enabled = false;
+				pkg.Error = null;
+				if (disabledDependents.Count > 0)
+				{
+					Toast("已同时停用依赖「" + pkg.DisplayName + "」的 Mod：" + string.Join("、", disabledDependents.ToArray()));
+				}
 			}
 			ModEcsBridge.UpdateOne(pkg);
 			Changed?.Invoke();
@@ -251,6 +326,16 @@ namespace Bpsim.Mods
 				pkg.State = ModState.Incompatible;
 				pkg.Error = "需要游戏版本 ≥ " + pkg.Manifest.minGameVersion;
 				ModEcsBridge.UpdateOne(pkg);
+				return;
+			}
+
+			List<ModDependencyReport> depReports = ModDependencyResolver.Evaluate(pkg, Packages, requireLoaded: true);
+			if (ModDependencyResolver.HasBlockingIssues(depReports, out string depError))
+			{
+				pkg.State = ModState.Incompatible;
+				pkg.Error = depError;
+				ModEcsBridge.UpdateOne(pkg);
+				Debug.LogWarning("[Mods] " + pkg.Id + " 未满足前置依赖：" + depError);
 				return;
 			}
 
@@ -413,14 +498,19 @@ namespace Bpsim.Mods
 			Rescan();
 			ModEcsBridge.SyncAll(Packages);
 
-			List<ModPackage> loaded = new List<ModPackage>();
+			List<ModPackage> toEnable = new List<ModPackage>();
 			foreach (ModPackage probe in probed)
 			{
 				ModPackage found = Find(probe.Id);
-				if (found == null)
+				if (found != null)
 				{
-					continue;
+					toEnable.Add(found);
 				}
+			}
+			List<ModPackage> orderedEnable = ModDependencyResolver.SortByLoadOrder(toEnable);
+			List<ModPackage> loaded = new List<ModPackage>();
+			foreach (ModPackage found in orderedEnable)
+			{
 				m_config.SetEnabled(found.Guid, true);
 				found.Enabled = true;
 				LoadPackage(found);
@@ -439,6 +529,21 @@ namespace Bpsim.Mods
 			{
 				return false;
 			}
+			List<ModPackage> dependents = ModDependencyResolver.CollectHardDependents(pkg, Packages);
+			for (int i = 0; i < dependents.Count; i++)
+			{
+				ModPackage dep = dependents[i];
+				if (dep != null && (dep.Enabled || dep.IsLoaded))
+				{
+					UnloadPackage(dep);
+					dep.Enabled = false;
+					dep.State = ModState.Incompatible;
+					dep.Error = "缺少前置 Mod：" + pkg.DisplayName;
+					m_config.SetEnabled(dep.Guid, false);
+					ModEcsBridge.UpdateOne(dep);
+				}
+			}
+			m_config.Save(ModPaths.ConfigPath);
 			UnloadPackage(pkg);
 			bool ok;
 			if (pkg.Source == ModSource.Additional)

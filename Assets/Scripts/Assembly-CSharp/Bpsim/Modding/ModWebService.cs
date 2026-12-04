@@ -17,6 +17,7 @@ namespace Bpsim.Modding
 	{
 		public string Method;
 		public string Path;
+		public Dictionary<string, string> Query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		public byte[] Body;
 		public string RequestId;
 		public string Text => Encoding.UTF8.GetString(Body ?? Array.Empty<byte>());
@@ -51,6 +52,7 @@ namespace Bpsim.Modding
 		private readonly string m_root;
 		private readonly string m_token;
 		private readonly Func<ModWebRequest, ModWebResponse> m_handler;
+		private readonly Func<ModWebRequest, Task<ModWebResponse>> m_asyncHandler;
 		private readonly TcpListener m_listener;
 		private readonly CancellationTokenSource m_cancel = new CancellationTokenSource();
 		private readonly ConcurrentQueue<Action> m_mainThread = new ConcurrentQueue<Action>();
@@ -68,17 +70,35 @@ namespace Bpsim.Modding
 		{
 			ModHostResources.CheckOwner(owner);
 			if (handler == null) throw new ArgumentNullException(nameof(handler));
+			string directory = ValidateWebRoot(owner, relativeDirectory);
+			return ModHostResources.Own(owner, new ModWebService(owner.Id, directory, handler, null));
+		}
+
+		/// <summary>
+		/// 异步处理器重载：用于需要发起后台 I/O（如 MCP 转发、LLM 请求）的网页面板，避免阻塞 Unity 主线程。
+		/// </summary>
+		public static ModWebService StartAsync(ModEntryPoint owner, string relativeDirectory, Func<ModWebRequest, Task<ModWebResponse>> asyncHandler)
+		{
+			ModHostResources.CheckOwner(owner);
+			if (asyncHandler == null) throw new ArgumentNullException(nameof(asyncHandler));
+			string directory = ValidateWebRoot(owner, relativeDirectory);
+			return ModHostResources.Own(owner, new ModWebService(owner.Id, directory, null, asyncHandler));
+		}
+
+		private static string ValidateWebRoot(ModEntryPoint owner, string relativeDirectory)
+		{
 			string directory = System.IO.Path.GetFullPath(System.IO.Path.Combine(owner.ModDirectory, relativeDirectory ?? string.Empty));
 			string prefix = System.IO.Path.GetFullPath(owner.ModDirectory).TrimEnd('\\', '/') + System.IO.Path.DirectorySeparatorChar;
 			if (!directory.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(directory))
 				throw new ArgumentException("Web assets must exist inside this Mod's directory.");
-			return ModHostResources.Own(owner, new ModWebService(owner.Id, directory, handler));
+			return directory;
 		}
 
-		private ModWebService(Guid owner, string root, Func<ModWebRequest, ModWebResponse> handler)
+		private ModWebService(Guid owner, string root, Func<ModWebRequest, ModWebResponse> handler, Func<ModWebRequest, Task<ModWebResponse>> asyncHandler)
 		{
 			m_root = root;
 			m_handler = handler;
+			m_asyncHandler = asyncHandler;
 			byte[] token = new byte[32];
 			using (RandomNumberGenerator random = RandomNumberGenerator.Create()) random.GetBytes(token);
 			m_token = Convert.ToBase64String(token).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -125,7 +145,20 @@ namespace Bpsim.Modding
 					if (requestLine.Length != 3 || !requestLine[1].StartsWith("/", StringComparison.Ordinal))
 						throw new IOException("Invalid HTTP request.");
 					string method = requestLine[0];
-					string target = requestLine[1].Split('?')[0];
+					string rawTarget = requestLine[1];
+					int qMark = rawTarget.IndexOf('?');
+					string target = qMark >= 0 ? rawTarget.Substring(0, qMark) : rawTarget;
+					Dictionary<string, string> query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+					if (qMark >= 0)
+					{
+						foreach (string pair in rawTarget.Substring(qMark + 1).Split('&'))
+						{
+							if (string.IsNullOrEmpty(pair)) continue;
+							int eq = pair.IndexOf('=');
+							if (eq >= 0) query[Uri.UnescapeDataString(pair.Substring(0, eq))] = Uri.UnescapeDataString(pair.Substring(eq + 1));
+							else query[Uri.UnescapeDataString(pair)] = string.Empty;
+						}
+					}
 					Dictionary<string, string> headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 					for (int i = 1; i < lines.Length; i++)
 					{
@@ -160,7 +193,7 @@ namespace Bpsim.Modding
 							await Write(stream, ModWebResponse.Json("{\"error\":\"Request body limit exceeded\"}", 413)).ConfigureAwait(false);
 							return;
 						}
-						if (method != "GET" && method != "POST")
+						if (method != "GET" && method != "POST" && method != "DELETE")
 						{
 							await Write(stream, ModWebResponse.Json("{\"error\":\"Method not allowed\"}", 405)).ConfigureAwait(false);
 							return;
@@ -173,7 +206,7 @@ namespace Bpsim.Modding
 							await Write(stream, ModWebResponse.Json("{\"error\":\"A unique X-Request-Id is required\"}", 400)).ConfigureAwait(false);
 							return;
 						}
-						ModWebRequest request = new ModWebRequest { Method = method, Path = target, Body = body, RequestId = requestId };
+						ModWebRequest request = new ModWebRequest { Method = method, Path = target, Query = query, Body = body, RequestId = requestId };
 						ModWebResponse response = await Dispatch(request).ConfigureAwait(false);
 						await Write(stream, response).ConfigureAwait(false);
 					}
@@ -225,20 +258,44 @@ namespace Bpsim.Modding
 			if (enqueue)
 			{
 				Pending captured = pending;
-				m_mainThread.Enqueue(() =>
+				if (m_asyncHandler != null)
 				{
-					if (!IsRunning || DateTime.UtcNow > captured.Deadline)
+					_ = Task.Run(async () =>
 					{
-						captured.Result.TrySetResult(ModWebResponse.Json("{\"error\":\"Mod disabled or request expired before execution\"}", 503));
-						return;
-					}
-					try { captured.Result.TrySetResult(m_handler(request) ?? ModWebResponse.Json("{}")); }
-					catch (Exception ex)
+						if (!IsRunning || DateTime.UtcNow > captured.Deadline)
+						{
+							captured.Result.TrySetResult(ModWebResponse.Json("{\"error\":\"Mod disabled or request expired before execution\"}", 503));
+							return;
+						}
+						try
+						{
+							ModWebResponse resp = await m_asyncHandler(request).ConfigureAwait(false);
+							captured.Result.TrySetResult(resp ?? ModWebResponse.Json("{}"));
+						}
+						catch (Exception ex)
+						{
+							Debug.LogWarning("[ModWeb] " + request.Path + ": " + ex.Message);
+							captured.Result.TrySetResult(ModWebResponse.Json("{\"error\":\"Mod request failed; check the game log\"}", 500));
+						}
+					});
+				}
+				else
+				{
+					m_mainThread.Enqueue(() =>
 					{
-						Debug.LogWarning("[ModWeb] " + request.Path + ": " + ex.Message);
-						captured.Result.TrySetResult(ModWebResponse.Json("{\"error\":\"Mod request failed; check the game log\"}", 500));
-					}
-				});
+						if (!IsRunning || DateTime.UtcNow > captured.Deadline)
+						{
+							captured.Result.TrySetResult(ModWebResponse.Json("{\"error\":\"Mod disabled or request expired before execution\"}", 503));
+							return;
+						}
+						try { captured.Result.TrySetResult(m_handler(request) ?? ModWebResponse.Json("{}")); }
+						catch (Exception ex)
+						{
+							Debug.LogWarning("[ModWeb] " + request.Path + ": " + ex.Message);
+							captured.Result.TrySetResult(ModWebResponse.Json("{\"error\":\"Mod request failed; check the game log\"}", 500));
+						}
+					});
+				}
 			}
 			Task completed = await Task.WhenAny(pending.Result.Task, Task.Delay(95000, m_cancel.Token)).ConfigureAwait(false);
 			return completed == pending.Result.Task ? await pending.Result.Task.ConfigureAwait(false) :

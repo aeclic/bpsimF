@@ -19,6 +19,21 @@ namespace Bpsim.Mods
 	/// </remarks>
 	public static class ModLoader
 	{
+		/// <summary>
+		/// IL2CPP 没有运行时代码生成：<c>Assembly.LoadFrom</c> 与 CodeDom 都不可用。
+		/// ARM64 的 Android 包只能走 IL2CPP，所以那里的 Mod 代码通道是关闭的；
+		/// 纯内容包（仅 XML + HTML/CSS/JS）照常工作。
+		/// </summary>
+		public static bool SupportsRuntimeAssemblies =>
+#if ENABLE_IL2CPP
+			false;
+#else
+			true;
+#endif
+
+		public const string RuntimeAssemblyUnsupported =
+			"该构建使用 IL2CPP（ARM64 必需），运行时不支持加载或编译 Mod 程序集；请改用纯内容包。";
+
 		/// <summary>扫描所有来源，返回去重后的包列表（不加载程序集）。</summary>
 		public static List<ModPackage> Discover(ModdingConfig config)
 		{
@@ -56,9 +71,24 @@ namespace Bpsim.Mods
 		public static bool Load(ModPackage pkg, ModdingConfig config, ModManager manager, out string error)
 		{
 			error = null;
-			if (pkg == null || pkg.Manifest == null)
+			if (pkg == null)
+			{
+				error = "包为空";
+				return false;
+			}
+			if (pkg.Manifest == null)
 			{
 				error = "包或清单为空";
+				return false;
+			}
+
+			// ARM64 的 Android 包只能走 IL2CPP，而 IL2CPP 没有运行时代码生成：
+			// Assembly.LoadFrom 在 AOT 运行时不可用，CodeDom 编译器也不存在。
+			// 这里提前给出可操作的原因，而不是让入口加载在深处抛 TypeLoadException。
+			if (pkg.HasCode && !SupportsRuntimeAssemblies)
+			{
+				Fail(pkg, RuntimeAssemblyUnsupported);
+				error = RuntimeAssemblyUnsupported;
 				return false;
 			}
 
@@ -68,8 +98,8 @@ namespace Bpsim.Mods
 				string compiled = ModScriptCompiler.Compile(pkg.Directory, pkg.Id, out string compileError);
 				if (compiled == null)
 				{
+					Fail(pkg, compileError);
 					error = compileError;
-					Fail(pkg, error);
 					return false;
 				}
 				pkg.Manifest.entryAssembly = compiled;

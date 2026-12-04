@@ -24,43 +24,33 @@ namespace Bpsim.UI
 
 		private PartType m_partType;
 
-		private int[] m_indexMap;
+		private Dictionary<PartType, int> m_indexMap;
 
-		private int[] m_rotationMap;
+		private Dictionary<PartType, int> m_rotationMap;
 
-		private bool[] m_flippedMap;
+		private Dictionary<PartType, bool> m_flippedMap;
 
 		private readonly Dictionary<PartType, float> m_draggedRotations = new Dictionary<PartType, float>();
 
-		private GameObject[] m_itemMap;
+		private Dictionary<PartType, GameObject> m_itemMap;
 
 		public PartType PartType => m_partType;
 
-		public int PartIndex => m_indexMap[(int)m_partType];
+		public int PartIndex => m_indexMap != null && m_indexMap.TryGetValue(m_partType, out int idx) ? idx : 0;
 
-		public int Rotation => m_rotationMap[(int)m_partType];
+		public int Rotation => m_rotationMap != null && m_rotationMap.TryGetValue(m_partType, out int rot) ? rot : 0;
 
-		public bool Flipped => m_flippedMap[(int)m_partType];
+		public bool Flipped => m_flippedMap != null && m_flippedMap.TryGetValue(m_partType, out bool flip) && flip;
 
 		private void Start()
 		{
-			// 按 PartType.Max 分配（不是硬编码 49）：零件选择器会遍历整个
-			// PartCollection（长度 = PartType.Max），数组短了就会在最后两个类型上越界。
-			int capacity = (int)PartType.Max;
-			m_indexMap = new int[capacity];
-			m_rotationMap = new int[capacity];
-			m_flippedMap = new bool[capacity];
-			m_itemMap = new GameObject[capacity];
-			PartCollection<ManagedPart> partCollection = PartManager.Instance.Factory.PartCollection;
-			for (int i = 0; i < partCollection.Length; i++)
-			{
-				PartType partType = (PartType)i;
-				if (partCollection.TryFindParts(partType, out var _))
-				{
-					m_itemMap[(int)partType] = CreateItem(partType);
-				}
-			}
+			m_indexMap = new Dictionary<PartType, int>();
+			m_rotationMap = new Dictionary<PartType, int>();
+			m_flippedMap = new Dictionary<PartType, bool>();
+			m_itemMap = new Dictionary<PartType, GameObject>();
+			SyncPartRows();
 			PartVariants.Changed += RefreshLabels;
+			Bpsim.Mods.ModPartRegistry.Changed += SyncPartRows;
 			RefreshLabels();
 			ScrollRect scroll = m_content.GetComponentInParent<ScrollRect>();
 			if (scroll != null)
@@ -73,23 +63,68 @@ namespace Bpsim.UI
 		private void OnDestroy()
 		{
 			PartVariants.Changed -= RefreshLabels;
+			Bpsim.Mods.ModPartRegistry.Changed -= SyncPartRows;
 		}
 
-		/// <summary>
-		/// 变体登记表变动后，把每一行的名字重算一遍。
-		/// </summary>
-		/// <remarks>
-		/// <para>
-		/// <see cref="Start"/> 跑得比 Mod 初始化早：Mod 是在 <c>ModManager</c>（执行顺序 -500）
-		/// 里扫目录、编译脚本、克隆部件之后才 <c>PartVariants.Register</c> 的，那时这一排按钮
-		/// 早就画好了，文本里「（+N）」自然算成 0。结果就是玩家打开建造界面看到的是一份
-		/// 和原版一模一样的清单 —— 这正是「Mod 的部件没显示在游戏里」的直接观感。
-		/// </para>
-		/// <para>
-		/// 订阅 <see cref="PartVariants.Changed"/> 之后，变体一登记就把标签补上。
-		/// 图标不用动：主列表永远显示基部件（索引 0）的图，变体只在双击弹窗里选。
-		/// </para>
-		/// </remarks>
+		/// <summary>同步建造列表行：既铺原版部件，也在 Mod 动态注册/卸载自定义顶级类型时增量增删行。</summary>
+		private void SyncPartRows()
+		{
+			if (m_itemMap == null || PartManager.Instance == null || PartManager.Instance.Factory == null)
+			{
+				return;
+			}
+			PartCollection<ManagedPart> partCollection = PartManager.Instance.Factory.PartCollection;
+			if (partCollection == null)
+			{
+				return;
+			}
+			HashSet<PartType> liveTypes = new HashSet<PartType>();
+			foreach (PartType partType in partCollection.PartTypes)
+			{
+				liveTypes.Add(partType);
+				if (!m_itemMap.TryGetValue(partType, out GameObject existing) || existing == null)
+				{
+					if (!m_indexMap.ContainsKey(partType)) m_indexMap[partType] = 0;
+					if (!m_rotationMap.ContainsKey(partType)) m_rotationMap[partType] = 0;
+					if (!m_flippedMap.ContainsKey(partType)) m_flippedMap[partType] = false;
+					m_itemMap[partType] = CreateItem(partType);
+				}
+				else
+				{
+					// 刷新图标（例如自定义类型先注册类型再注册 0 号变体与图标时补刷新）。
+					RectTransform icon = (RectTransform)existing.transform.Find("PartIcon");
+					int curIdx = m_indexMap.TryGetValue(partType, out int idx) ? idx : 0;
+					SetRenderedIcon(icon, new PartTypeInfo(partType, curIdx), partType == PartType.SkinPart);
+				}
+			}
+
+			List<PartType> stale = null;
+			foreach (KeyValuePair<PartType, GameObject> kv in m_itemMap)
+			{
+				if (!liveTypes.Contains(kv.Key))
+				{
+					stale ??= new List<PartType>();
+					stale.Add(kv.Key);
+				}
+			}
+			if (stale != null)
+			{
+				for (int i = 0; i < stale.Count; i++)
+				{
+					PartType removed = stale[i];
+					if (m_itemMap.TryGetValue(removed, out GameObject go) && go != null)
+					{
+						UnityEngine.Object.Destroy(go);
+					}
+					m_itemMap.Remove(removed);
+					m_indexMap.Remove(removed);
+					m_rotationMap.Remove(removed);
+					m_flippedMap.Remove(removed);
+				}
+			}
+			RefreshLabels();
+		}
+
 		private void RefreshLabels()
 		{
 			if (m_itemMap == null)
@@ -97,9 +132,9 @@ namespace Bpsim.UI
 				// Changed 可能在 Start 之前就触发（PartFactory 重建部件目录时会 Clear）。
 				return;
 			}
-			for (int i = 0; i < m_itemMap.Length; i++)
+			foreach (KeyValuePair<PartType, GameObject> kv in m_itemMap)
 			{
-				GameObject item = m_itemMap[i];
+				GameObject item = kv.Value;
 				if (item == null)
 				{
 					continue;
@@ -112,7 +147,7 @@ namespace Bpsim.UI
 				Text text = name.GetComponent<Text>();
 				if (text != null)
 				{
-					text.text = Label((PartType)i);
+					text.text = Label(kv.Key);
 				}
 			}
 		}
@@ -138,7 +173,14 @@ namespace Bpsim.UI
 				CreateCustomPartSelector(partType);
 			});
 			RectTransform rectTransform = (RectTransform)obj.transform.Find("PartIcon");
-			SetRenderedIcon(rectTransform, $"Part_{partType}_0_Rendered", partType == PartType.SkinPart);
+			if (Bpsim.Mods.ModPartRegistry.TryGetTypeSpec(partType, out var typeSpec) && !string.IsNullOrEmpty(typeSpec.IconSpriteKey))
+			{
+				SetRenderedIcon(rectTransform, typeSpec.IconSpriteKey, skinFallback: false);
+			}
+			else
+			{
+				SetRenderedIcon(rectTransform, new PartTypeInfo(partType, 0), partType == PartType.SkinPart);
+			}
 			PartPaletteDragSource dragSource = obj.AddComponent<PartPaletteDragSource>();
 			dragSource.Initialize(this, partType);
 			UiThemeToggleCard.Attach(component);
@@ -146,14 +188,6 @@ namespace Bpsim.UI
 			return obj;
 		}
 
-		/// <summary>
-		/// 主列表一行显示的名字：基类型名，后面缀上「有 N 个 Mod 变体」。
-		/// </summary>
-		/// <remarks>
-		/// 变体只出现在双击后弹出的 <see cref="CustomPartSelector"/> 里，主列表永远只有一行。
-		/// 不标出来的话，玩家看到的就是原版那一份清单，会以为 Mod 根本没装 —— 这正是
-		/// 「没显示在游戏内啊」的直接观感。
-		/// </remarks>
 		private static string Label(PartType partType)
 		{
 			string name = partType.GetAliasName();
@@ -161,21 +195,20 @@ namespace Bpsim.UI
 			return variants > 0 ? name + "（+" + variants + "）" : name;
 		}
 
-		/// <summary>
-		/// Returns the variant currently represented by a palette row.  The drag source
-		/// reads this at drag start so custom variant/rotation choices are preserved.
-		/// </summary>
 		internal PartTypeInfo GetDragPart(PartType partType, out int rotation, out bool flipped)
 		{
-			int index = m_indexMap[(int)partType];
-			rotation = m_rotationMap[(int)partType];
-			flipped = m_flippedMap[(int)partType];
+			int index = m_indexMap.TryGetValue(partType, out int idx) ? idx : 0;
+			rotation = m_rotationMap.TryGetValue(partType, out int rot) ? rot : 0;
+			flipped = m_flippedMap.TryGetValue(partType, out bool fl) && fl;
 			return new PartTypeInfo(partType, index);
 		}
 
 		internal void SelectForPlacement(PartType partType)
 		{
-			m_itemMap[(int)partType].GetComponent<Toggle>().isOn = true;
+			if (m_itemMap != null && m_itemMap.TryGetValue(partType, out GameObject item) && item != null)
+			{
+				item.GetComponent<Toggle>().isOn = true;
+			}
 			m_partType = partType;
 			UserInterface ui = UserInterface.Instance;
 			if (ui != null && QuickBuildDrag.CanStart(this))
@@ -187,16 +220,20 @@ namespace Bpsim.UI
 
 		internal void SelectForPlacement(PartTypeInfo partInfo, int rotation, bool flipped)
 		{
-			int partTypeIndex = (int)partInfo.PartType;
-			m_rotationMap[partTypeIndex] = rotation;
-			m_flippedMap[partTypeIndex] = flipped;
-			if (m_indexMap[partTypeIndex] != partInfo.PartIndex)
+			PartType pt = partInfo.PartType;
+			m_rotationMap[pt] = rotation;
+			m_flippedMap[pt] = flipped;
+			int oldIndex = m_indexMap.TryGetValue(pt, out int prev) ? prev : 0;
+			if (oldIndex != partInfo.PartIndex || !m_indexMap.ContainsKey(pt))
 			{
-				m_indexMap[partTypeIndex] = partInfo.PartIndex;
-				RectTransform icon = (RectTransform)m_itemMap[partTypeIndex].transform.Find("PartIcon");
-				SetRenderedIcon(icon, partInfo, partInfo.PartType == PartType.SkinPart);
+				m_indexMap[pt] = partInfo.PartIndex;
+				if (m_itemMap != null && m_itemMap.TryGetValue(pt, out GameObject item) && item != null)
+				{
+					RectTransform icon = (RectTransform)item.transform.Find("PartIcon");
+					SetRenderedIcon(icon, partInfo, pt == PartType.SkinPart);
+				}
 			}
-			SelectForPlacement(partInfo.PartType);
+			SelectForPlacement(pt);
 		}
 
 		internal bool TryGetDraggedRotation(PartType partType, out float degrees)
@@ -211,7 +248,10 @@ namespace Bpsim.UI
 			PartTransform pose = manager.GetComponentData<PartTransform>(part);
 			m_draggedRotations[info.PartType] = scene.Unmanaged.GetPartFreeTransform(part).RotationDegrees;
 			SelectForPlacement(info, pose.Rotation, pose.Flipped);
-			RevealItem(m_itemMap[(int)info.PartType]);
+			if (m_itemMap != null && m_itemMap.TryGetValue(info.PartType, out GameObject item) && item != null)
+			{
+				RevealItem(item);
+			}
 		}
 
 		private void RevealItem(GameObject item)
@@ -243,7 +283,10 @@ namespace Bpsim.UI
 		{
 			CustomPartSelector customPartSelector = UnityEngine.Object.Instantiate(m_customPartSelectorTemplate);
 			customPartSelector.transform.SetParent(UserInterface.Instance.SubCanvas.transform, worldPositionStays: false);
-			customPartSelector.Initialize(partType, m_indexMap[(int)partType], m_rotationMap[(int)partType], m_flippedMap[(int)partType]);
+			int index = m_indexMap.TryGetValue(partType, out int idx) ? idx : 0;
+			int rot = m_rotationMap.TryGetValue(partType, out int r) ? r : 0;
+			bool flip = m_flippedMap.TryGetValue(partType, out bool f) && f;
+			customPartSelector.Initialize(partType, index, rot, flip);
 			customPartSelector.Completed += UpdateItem;
 		}
 

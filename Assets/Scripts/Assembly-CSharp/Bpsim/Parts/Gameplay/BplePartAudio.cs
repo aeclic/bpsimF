@@ -1,21 +1,18 @@
-using UnityEngine;
+using Bpsim.Mods;
 
 namespace Bpsim.Parts.Gameplay
 {
 	internal static class BplePartAudio
 	{
-		private static AudioSource s_source;
 		public static void Play(string name)
 		{
-			AudioClip clip = Resources.Load<AudioClip>("Bpsim/" + name);
-			if (clip == null || PartGameplayManager.Instance == null) return;
-			if (s_source == null)
+			if (string.IsNullOrEmpty(name) || PartGameplayManager.Instance == null) return;
+			string clipId = "bple/" + name;
+			if (!ModAudio.HasClip(clipId) && !ModAudio.TryRegisterResourceClip(clipId, "Bpsim/" + name, out string _))
 			{
-				s_source = PartGameplayManager.Instance.gameObject.AddComponent<AudioSource>();
-				s_source.playOnAwake = false;
-				s_source.spatialBlend = 0;
+				return;
 			}
-			s_source.PlayOneShot(clip);
+			ModAudio.Play(clipId, 1f, 1f, ModAudioBus.Sfx);
 		}
 	}
 }

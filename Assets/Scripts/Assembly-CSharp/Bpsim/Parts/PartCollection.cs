@@ -39,7 +39,34 @@ namespace Bpsim.Parts
 
 		private Entry[] m_data;
 
+		private Dictionary<int, Entry> m_customData;
+
 		public int Length => (int)PartType.Max;
+
+		/// <summary>枚举集合中所有已包含部件的类型（原版 0..Max-1 与 Mod 自定义顶级类型）。</summary>
+		public IEnumerable<PartType> PartTypes
+		{
+			get
+			{
+				for (int i = 0; i < m_data.Length; i++)
+				{
+					if (m_data[i] != null && m_data[i].Data.Count > 0)
+					{
+						yield return (PartType)i;
+					}
+				}
+				if (m_customData != null)
+				{
+					foreach (KeyValuePair<int, Entry> kv in m_customData)
+					{
+						if (kv.Value != null && kv.Value.Data.Count > 0)
+						{
+							yield return (PartType)kv.Key;
+						}
+					}
+				}
+			}
+		}
 
 		public PartCollection()
 		{
@@ -51,51 +78,93 @@ namespace Bpsim.Parts
 
 		public void AddPart(PartTypeInfo typeInfo, T value)
 		{
-			if (typeInfo.PartType < PartType.Unknown || typeInfo.PartType >= PartType.Max)
+			int partType = (int)typeInfo.PartType;
+			if (partType < 0)
 			{
 				throw new ArgumentOutOfRangeException("PartType");
 			}
-			int partType = (int)typeInfo.PartType;
-			if (m_data[partType] == null)
+			if (partType < m_data.Length)
 			{
-				m_data[partType] = new Entry();
+				if (m_data[partType] == null)
+				{
+					m_data[partType] = new Entry();
+				}
+				m_data[partType].Add(typeInfo.PartIndex, value);
+				return;
 			}
-			m_data[partType].Add(typeInfo.PartIndex, value);
+			m_customData ??= new Dictionary<int, Entry>();
+			if (!m_customData.TryGetValue(partType, out Entry customEntry))
+			{
+				customEntry = new Entry();
+				m_customData.Add(partType, customEntry);
+			}
+			customEntry.Add(typeInfo.PartIndex, value);
 		}
 
 		public void RemovePart(PartTypeInfo typeInfo)
 		{
-			if (typeInfo.PartType < PartType.Unknown || typeInfo.PartType >= PartType.Max)
+			int partType = (int)typeInfo.PartType;
+			if (partType < 0)
 			{
 				throw new ArgumentOutOfRangeException("PartType");
 			}
-			int partType = (int)typeInfo.PartType;
-			m_data[partType].Remove(typeInfo.PartIndex);
+			if (partType < m_data.Length)
+			{
+				m_data[partType]?.Remove(typeInfo.PartIndex);
+				return;
+			}
+			if (m_customData != null && m_customData.TryGetValue(partType, out Entry customEntry))
+			{
+				customEntry.Remove(typeInfo.PartIndex);
+				if (customEntry.Data.Count == 0)
+				{
+					m_customData.Remove(partType);
+				}
+			}
 		}
 
 		public Entry FindParts(PartType partType)
 		{
-			if (partType < PartType.Unknown || partType >= PartType.Max)
+			int id = (int)partType;
+			if (id < 0)
 			{
 				throw new ArgumentOutOfRangeException("partType");
 			}
-			return m_data[(int)partType];
+			if (id < m_data.Length)
+			{
+				return m_data[id];
+			}
+			if (m_customData != null && m_customData.TryGetValue(id, out Entry customEntry))
+			{
+				return customEntry;
+			}
+			return null;
 		}
 
 		public bool TryFindParts(PartType partType, out Entry entry)
 		{
-			if (partType < PartType.Unknown || partType >= PartType.Max)
+			int id = (int)partType;
+			if (id < 0)
 			{
 				entry = null;
 				return false;
 			}
-			if (m_data[(int)partType] == null)
+			if (id < m_data.Length)
 			{
-				entry = null;
-				return false;
+				if (m_data[id] == null)
+				{
+					entry = null;
+					return false;
+				}
+				entry = m_data[id];
+				return true;
 			}
-			entry = m_data[(int)partType];
-			return true;
+			if (m_customData != null && m_customData.TryGetValue(id, out entry) && entry != null && entry.Data.Count > 0)
+			{
+				return true;
+			}
+			entry = null;
+			return false;
 		}
 
 		public T FindPart(PartTypeInfo typeInfo)

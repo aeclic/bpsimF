@@ -1,0 +1,1926 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>bpsim UI 优化方案预览 V4 · 直角扁平化设计</title>
+<style>
+  :root {
+    /* 严格无边框扁平色阶（完全由 UiPalette.cs 推导） */
+    --stage-bg: #0c0e12;
+    --canvas: #161920;        /* Layer 0: 主底板 */
+    --rail: #11141a;          /* Layer -1: 侧栏 / 深底 / 输入底 */
+    --block: #20242d;         /* Layer +1: 扁平内容块 / 卡片 / 次级按钮 */
+    --block-hover: #282d38;   /* Hover 提亮 */
+    --block-active: #2e3442;
+    --accent: #00468f;        /* 主色扁平块 */
+    --accent-hover: #0a58ab;
+    --accent-cap: #00356e;    /* 拼接右箭头帽色 */
+    --accent-bright: #3ea0ff;
+    --success: #1f934d;       /* 下载 / 安装扁平绿 */
+    --success-hover: #25ab5b;
+    --success-text: #45d47f;
+    --danger: #c43636;
+    --danger-soft: rgba(196, 54, 54, 0.16);
+    --danger-text: #f27272;
+    --warn-text: #ebb954;
+    --mine-text: #5be091;
+    --text: #f4f5f7;
+    --text-2: rgba(235, 238, 245, 0.62);
+    --text-3: rgba(235, 238, 245, 0.36);
+
+    /* 选择性圆角：仅窗口外壳/弹窗用克制圆角，头像用圆形，开关用 Apple 胶囊；其余全部锐利直角 0px */
+    --r-window: 10px;
+    --r-sharp: 0px;
+    --r-micro: 2px;
+
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "SF Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font-ui);
+    background: var(--stage-bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ================= 顶部外部预览切换条（纯扁平，无亮框线） ================= */
+  .preview-bar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: #0a0c10;
+    height: 52px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .pb-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    white-space: nowrap;
+  }
+  .pb-mark {
+    width: 24px;
+    height: 24px;
+    background: var(--accent);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .pb-title { font-size: 13.5px; font-weight: 600; }
+  .pb-title span { font-weight: 300; color: var(--text-2); margin-left: 6px; }
+
+  .pb-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pb-tab {
+    height: 32px;
+    padding: 0 14px;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+    white-space: nowrap;
+  }
+  .pb-tab:hover { color: var(--text); background: #171a21; }
+  .pb-tab.active { background: var(--accent); color: #fff; font-weight: 600; }
+
+  .pb-themes {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .sw-btn {
+    width: 18px;
+    height: 18px;
+    border: none;
+    cursor: pointer;
+    position: relative;
+    transition: transform 0.12s ease;
+  }
+  .sw-btn:hover { transform: scale(1.12); }
+  .sw-btn.active { box-shadow: 0 0 0 2px #0a0c10, 0 0 0 4px #fff; }
+  .sw-btn::after {
+    content: "";
+    position: absolute;
+    right: 0; bottom: 0;
+    width: 7px; height: 7px;
+    background: var(--sw2);
+  }
+
+  /* ================= 舞台容器（无外框亮线） ================= */
+  .stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 28px 40px;
+    gap: 14px;
+  }
+  .stage-caption {
+    width: 100%;
+    max-width: 1280px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+  .stage-caption strong { color: var(--text-2); font-weight: 500; }
+
+  .game-stage {
+    width: 100%;
+    max-width: 1280px;
+    height: 750px;
+    position: relative;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 0%, #171d29 0%, #090b0f 80%);
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 22px;
+  }
+
+  /* ================= 主窗口：柔和外圆角 + 阴影，彻底去掉亮色线外框 ================= */
+  .flat-window {
+    width: 100%;
+    height: 100%;
+    background: var(--canvas);
+    border: none;
+    border-radius: var(--r-window);
+    box-shadow: 0 32px 88px rgba(0, 0, 0, 0.72);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* ================= 扁平直角控件家族（参考 #1 #7 #12 #14 #16 #20） ================= */
+  .btn {
+    height: 36px;
+    padding: 0 16px;
+    border: none;
+    border-radius: var(--r-sharp);
+    background: var(--block);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    transition: background 0.13s ease, color 0.13s ease, opacity 0.13s ease;
+    white-space: nowrap;
+    user-select: none;
+  }
+  .btn:hover:not(:disabled) { background: var(--block-hover); }
+  .btn:active:not(:disabled) { opacity: 0.85; }
+  .btn:disabled { opacity: 0.28; cursor: not-allowed; }
+
+  .btn-primary { background: var(--accent); color: #fff; font-weight: 600; }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+
+  .btn-success { background: var(--success); color: #fff; font-weight: 600; }
+  .btn-success:hover:not(:disabled) { background: var(--success-hover); }
+
+  .btn-danger { background: var(--danger-soft); color: var(--danger-text); }
+  .btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
+
+  .btn-quiet { background: transparent; color: var(--text-2); padding: 0 12px; }
+  .btn-quiet:hover:not(:disabled) { background: var(--block); color: var(--text); }
+
+  .btn-close { background: var(--block); color: var(--text-2); padding: 0 14px; }
+  .btn-close:hover:not(:disabled) { background: var(--danger); color: #fff; }
+
+  .btn-warn { background: transparent; color: var(--warn-text); }
+  .btn-warn:hover:not(:disabled) { background: rgba(235, 185, 84, 0.14); }
+
+  .btn-sm { height: 30px; padding: 0 12px; font-size: 12px; }
+  .btn-lg { height: 42px; padding: 0 20px; font-size: 13.5px; }
+  .btn-sq { width: 36px; padding: 0; }
+
+  /* 标志性直角拼接箭头块按钮（参考 #14 Tourist Guide & #16 IoT App） */
+  .btn-split {
+    height: 40px;
+    padding: 0;
+    border: none;
+    border-radius: var(--r-sharp);
+    background: var(--accent);
+    color: #fff;
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: stretch;
+    transition: background 0.13s ease;
+    white-space: nowrap;
+  }
+  .btn-split:hover { background: var(--accent-hover); }
+  .btn-split .sp-text {
+    padding: 0 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+  }
+  .btn-split .sp-cap {
+    width: 40px;
+    background: var(--accent-cap);
+    display: grid;
+    place-items: center;
+    font-size: 15px;
+  }
+
+  /* ZA Bank (#20) 风格纯扁平无框选择块 */
+  .flat-tile {
+    height: 32px;
+    padding: 0 13px;
+    border: none;
+    border-radius: var(--r-sharp);
+    background: var(--block);
+    color: var(--text-2);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .flat-tile:hover { background: var(--block-hover); color: var(--text); }
+  .flat-tile.active { background: var(--accent); color: #fff; font-weight: 600; }
+
+  /* Apple 胶囊开关（允许的圆角元素） */
+  .ios-switch {
+    width: 44px;
+    height: 24px;
+    border-radius: 999px;
+    background: #303642;
+    position: relative;
+    cursor: pointer;
+    transition: background 0.18s ease;
+    flex-shrink: 0;
+  }
+  .ios-switch::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #cfd5e0;
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease;
+  }
+  .ios-switch.on { background: var(--accent-bright); }
+  .ios-switch.on::after { transform: translateX(20px); background: #fff; }
+
+  /* 扁平无框输入框（聚焦仅亮底边 2px，清爽无多余外框） */
+  .flat-input {
+    height: 38px;
+    background: var(--rail);
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--r-sharp);
+    padding: 0 12px;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.14s ease, background 0.14s ease;
+    width: 100%;
+  }
+  .flat-input::placeholder { color: var(--text-3); }
+  .flat-input:focus { border-bottom-color: var(--accent-bright); background: #0d1015; }
+  .mono { font-family: var(--font-mono); font-size: 12.5px; }
+
+  /* 扁平复合搜索块 */
+  .flat-search {
+    height: 36px;
+    background: var(--rail);
+    display: flex;
+    align-items: center;
+    padding: 0 4px 0 12px;
+    gap: 8px;
+    border-bottom: 2px solid transparent;
+    transition: border-color 0.14s ease;
+  }
+  .flat-search:focus-within { border-bottom-color: var(--accent-bright); }
+  .flat-search input {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    flex: 1;
+    min-width: 80px;
+  }
+  .flat-search input::placeholder { color: var(--text-3); }
+  .scope-tag {
+    height: 28px;
+    padding: 0 10px;
+    border: none;
+    background: var(--block);
+    color: var(--text-2);
+    font-size: 12px;
+    font-family: var(--font-ui);
+    cursor: pointer;
+  }
+  .scope-tag:hover { color: var(--text); background: var(--block-hover); }
+  .scope-tag.active { background: var(--accent); color: #fff; font-weight: 600; }
+
+  /* 圆形头像（允许圆角，参考 #14 #18，柔化直角版面） */
+  .avatar-circle {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: var(--block);
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+    font-size: 11px;
+  }
+  .avatar-circle.sm { width: 22px; height: 22px; font-size: 9px; }
+
+  /* 极简微标签（无边框纯扁平色块） */
+  .flat-badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    background: var(--rail);
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .flat-badge.mine { background: rgba(91, 224, 145, 0.14); color: var(--mine-text); }
+  .flat-badge.warn { background: rgba(235, 185, 84, 0.15); color: var(--warn-text); }
+  .flat-badge.ok { background: rgba(69, 212, 127, 0.14); color: var(--success-text); }
+
+  .scroll-y {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+  }
+  .scroll-y::-webkit-scrollbar { width: 5px; }
+  .scroll-y::-webkit-scrollbar-track { background: transparent; }
+  .scroll-y::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); }
+
+  /* ================= 视图 1：MOD 管理器（扁平模块流） ================= */
+  .mm-top {
+    padding: 20px 26px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    background: var(--canvas);
+  }
+  .mm-brand {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+  }
+  .page-h1 {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    color: var(--text);
+  }
+  .page-h1 span { font-weight: 300; color: var(--text-2); margin-left: 4px; }
+
+  .nav-blocks {
+    display: inline-flex;
+    gap: 4px;
+  }
+  .nav-block {
+    height: 36px;
+    padding: 0 18px;
+    border: none;
+    background: var(--rail);
+    color: var(--text-2);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.13s ease, color 0.13s ease;
+  }
+  .nav-block:hover { color: var(--text); background: var(--block); }
+  .nav-block.active { background: var(--accent); color: #fff; font-weight: 600; }
+
+  /* KPI 色块 + 筛选条 */
+  .mm-strip {
+    padding: 0 26px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .kpi-row {
+    display: flex;
+    gap: 8px;
+  }
+  .kpi-tile {
+    background: var(--rail);
+    padding: 8px 16px;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .kpi-val { font-size: 18px; font-weight: 700; font-family: var(--font-mono); color: var(--text); }
+  .kpi-lbl { font-size: 11.5px; color: var(--text-3); }
+
+  /* 纯扁平无框卡片流 */
+  .mm-list {
+    flex: 1;
+    padding: 0 26px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+  }
+  .mod-block {
+    background: var(--block);
+    padding: 15px 18px 15px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    position: relative;
+    transition: background 0.12s ease;
+  }
+  .mod-block:hover { background: var(--block-hover); }
+  .mod-block::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 4px;
+    background: transparent;
+    transition: background 0.16s ease;
+  }
+  .mod-block.enabled::before { background: var(--accent-bright); }
+  .mod-block.loaded::before { background: var(--success-text); }
+
+  .mod-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+  .mod-head { display: flex; align-items: center; gap: 9px; }
+  .mod-title { font-size: 14.5px; font-weight: 600; color: var(--text); }
+  .mod-block:not(.enabled) .mod-title { color: rgba(244, 245, 247, 0.72); }
+  .mod-desc {
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mod-ctrl { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+
+  .flat-footer {
+    height: 62px;
+    min-height: 62px;
+    background: var(--rail);
+    padding: 0 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: relative;
+  }
+  .foot-group { display: flex; align-items: center; gap: 8px; }
+
+  .flat-popover {
+    position: absolute;
+    bottom: 58px;
+    right: 26px;
+    width: 240px;
+    background: var(--block-active);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+    display: none;
+    flex-direction: column;
+    z-index: 30;
+  }
+  .flat-popover.open { display: flex; }
+  .pop-btn {
+    padding: 13px 16px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-ui);
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .pop-btn:hover { background: var(--accent); }
+  .pop-btn small { display: block; font-size: 11px; color: var(--text-2); margin-top: 2px; }
+  .pop-btn:hover small { color: rgba(255,255,255,0.8); }
+
+  /* ================= 视图 2 & 3：BPLE / Sim 工坊（无边框扁平色块架构） ================= */
+  .ws-shell {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  .ws-rail {
+    width: 252px;
+    min-width: 252px;
+    background: var(--rail);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    overflow-y: auto;
+  }
+  .rail-user {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .rail-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+    color: var(--text-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .rail-nav { display: flex; flex-direction: column; gap: 3px; }
+  .rail-nav-btn {
+    height: 36px;
+    padding: 0 12px;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .rail-nav-btn:hover { background: var(--block); color: var(--text); }
+  .rail-nav-btn.active {
+    background: var(--block);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .rail-nav-btn.active::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+    background: var(--accent-bright);
+  }
+  .tile-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+
+  .ws-content {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--canvas);
+  }
+  .ws-top {
+    padding: 18px 24px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .ws-controls {
+    padding: 0 24px 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .ws-grid {
+    flex: 1;
+    padding: 0 24px 20px;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+    align-content: start;
+  }
+  .ws-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  /* 无边框纯扁平工坊卡片（图边齐平，参考 #12 #13） */
+  .ws-card {
+    background: var(--block);
+    display: flex;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    transition: background 0.13s ease;
+  }
+  .ws-card:hover { background: var(--block-hover); }
+  .ws-card.mine::after {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+    background: var(--mine-text);
+  }
+  .ws-grid.cols-2 .ws-card { flex-direction: column; }
+
+  .ws-cover {
+    width: 204px;
+    min-height: 118px;
+    background: var(--rail);
+    flex-shrink: 0;
+    position: relative;
+    overflow: hidden;
+  }
+  .ws-grid.cols-2 .ws-cover { width: 100%; height: 138px; min-height: 138px; }
+  .cover-empty {
+    width: 100%; height: 100%;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    letter-spacing: 1px;
+    color: var(--text-3);
+    background: #13171f;
+  }
+  .cover-stamp {
+    position: absolute;
+    top: 0; left: 0;
+    padding: 4px 10px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: rgba(12, 14, 18, 0.86);
+    color: var(--text);
+  }
+
+  .ws-card-main {
+    flex: 1;
+    min-width: 0;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ws-title-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .ws-card-title {
+    font-size: 15.5px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ws-card.mine .ws-card-title { color: var(--mine-text); }
+  .ws-card-summary {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--text-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .ws-card-meta {
+    margin-top: auto;
+    padding-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-3);
+    flex-wrap: wrap;
+  }
+  .ws-card-author { color: var(--text-2); font-weight: 500; }
+  .ws-card.mine .ws-card-author { color: var(--mine-text); }
+
+  .ws-card-cta {
+    padding: 14px 16px 14px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .ws-card-cta .btn { min-width: 96px; }
+  .ws-grid.cols-2 .ws-card-cta {
+    padding: 0 18px 14px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* ================= 弹窗层（无亮色外框线，克制外圆角 + 柔影） ================= */
+  .modal-mask {
+    position: absolute;
+    inset: 0;
+    background: rgba(5, 7, 11, 0.76);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    z-index: 40;
+  }
+  .modal-mask.open { display: flex; }
+
+  .flat-modal {
+    background: var(--canvas);
+    border: none;
+    border-radius: var(--r-window);
+    box-shadow: 0 36px 96px rgba(0, 0, 0, 0.82);
+    display: flex;
+    overflow: hidden;
+    max-width: 100%;
+    max-height: 100%;
+  }
+
+  /* ================= 视图 4：Mod 设置面板（双色扁平分栏） ================= */
+  .settings-modal { width: 1060px; height: 676px; }
+  .set-rail {
+    width: 260px;
+    min-width: 260px;
+    background: var(--rail);
+    padding: 20px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .set-rail-list { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+  .set-mod-btn {
+    padding: 11px 12px;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-ui);
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .set-mod-btn:hover { background: var(--block); color: var(--text); }
+  .set-mod-btn.active { background: var(--accent); color: #fff; }
+  .dot-status { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .set-mod-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .set-mod-sub { font-size: 11px; font-family: var(--font-mono); opacity: 0.65; margin-top: 2px; }
+
+  .set-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .set-header {
+    padding: 20px 26px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .set-body {
+    flex: 1;
+    padding: 0 26px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .set-sec-lbl {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+    color: var(--text-3);
+    margin-bottom: 8px;
+  }
+  .set-stack { display: flex; flex-direction: column; gap: 6px; }
+  .set-block {
+    background: var(--block);
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+  }
+  .set-block.master {
+    background: linear-gradient(90deg, rgba(0, 70, 143, 0.34), var(--block) 70%);
+  }
+  .set-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .set-desc { font-size: 11.5px; color: var(--text-2); margin-top: 3px; }
+  .set-ctrl { width: 280px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+
+  .meta-blocks {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+  .meta-b {
+    background: var(--rail);
+    padding: 11px 14px;
+    min-width: 0;
+  }
+  .meta-b.full { grid-column: 1 / -1; }
+  .meta-k { font-size: 11px; color: var(--text-3); }
+  .meta-v { font-size: 12px; font-family: var(--font-mono); color: var(--text-2); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ================= 视图 5：工坊投稿弹窗（纯扁平双区，无外框亮线） ================= */
+  .submit-modal { width: 1080px; height: 684px; flex-direction: column; }
+  .submit-body { flex: 1; display: grid; grid-template-columns: 1.42fr 1fr; min-height: 0; }
+  .submit-form {
+    padding: 22px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    overflow-y: auto;
+  }
+  .submit-media {
+    background: var(--rail);
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    overflow-y: auto;
+  }
+  .f-item { display: flex; flex-direction: column; gap: 7px; }
+  .f-row-2 { display: grid; grid-template-columns: 2.3fr 1fr; gap: 12px; }
+  .f-lbl { font-size: 12px; font-weight: 500; color: var(--text-2); display: flex; justify-content: space-between; }
+  .f-lbl small { font-size: 11px; color: var(--text-3); }
+
+  .pick-box {
+    background: var(--rail);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pick-info { font-size: 12px; color: var(--text-3); }
+  .pick-info.ready { color: var(--success-text); }
+
+  .flat-textarea {
+    background: var(--rail);
+    display: flex;
+    flex-direction: column;
+  }
+  .flat-textarea textarea {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    padding: 10px 12px;
+    resize: none;
+    height: 76px;
+    line-height: 1.5;
+  }
+  .flat-textarea-bar {
+    padding: 5px 10px;
+    background: rgba(255,255,255,0.025);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  .cover-16x9 {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: var(--canvas);
+    overflow: hidden;
+  }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+
+  .live-card {
+    background: var(--block);
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+  }
+  .live-thumb {
+    width: 86px;
+    height: 54px;
+    background: #13171f;
+    display: grid;
+    place-items: center;
+    font-size: 10px;
+    color: var(--text-3);
+    flex-shrink: 0;
+  }
+
+  /* 作品详情弹窗 */
+  .detail-modal { width: 880px; height: 576px; flex-direction: column; }
+  .detail-content { flex: 1; padding: 0 26px 20px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+  .detail-hero { display: grid; grid-template-columns: 360px 1fr; gap: 20px; }
+  .detail-desc { flex: 1; background: var(--rail); padding: 16px 18px; font-size: 13px; line-height: 1.65; color: var(--text-2); }
+
+  /* 规范说明视图 */
+  .spec-wrap { width: 100%; max-width: 1280px; display: none; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  .spec-wrap.active { display: grid; }
+  .spec-card {
+    background: var(--canvas);
+    border-radius: var(--r-window);
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .spec-card h3 { font-size: 16px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .spec-card h3 span { font-size: 11px; font-family: var(--font-mono); color: var(--accent-bright); font-weight: 500; }
+  .spec-ul { list-style: none; display: flex; flex-direction: column; gap: 11px; font-size: 13px; color: var(--text-2); line-height: 1.55; }
+  .spec-ul strong { color: var(--text); }
+  .spec-ul code { font-family: var(--font-mono); font-size: 11.5px; background: var(--rail); padding: 2px 6px; color: #8fc5ff; }
+
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(14px);
+    background: #f4f5f7;
+    color: #11141a;
+    padding: 10px 20px;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.16s ease;
+    z-index: 200;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+  <!-- ================= 外部预览控制条 ================= -->
+  <header class="preview-bar">
+    <div class="pb-left">
+      <div class="pb-mark">BP</div>
+      <div class="pb-title">bpsim UI <span>V4 · 直角扁平化设计</span></div>
+    </div>
+
+    <nav class="pb-tabs" id="shellNav">
+      <button class="pb-tab active" data-view="mods">MOD 管理器</button>
+      <button class="pb-tab" data-view="bple">BPLE 工坊</button>
+      <button class="pb-tab" data-view="sim">Sim 工坊</button>
+      <button class="pb-tab" data-view="settings">Mod 设置</button>
+      <button class="pb-tab" data-view="submit">投稿页面</button>
+      <button class="pb-tab" data-view="spec">设计规范与 UGUI 落地</button>
+    </nav>
+
+    <div class="pb-themes">
+      <span>配色</span>
+      <div id="themeSwatches" style="display:flex; gap:8px;"></div>
+    </div>
+  </header>
+
+  <!-- ================= 舞台 ================= -->
+  <main class="stage">
+    <div class="stage-caption">
+      <div><strong>V4 核心重构：</strong>彻底移除所有亮色外框线 · 纯色块明度分层扁平设计 · 窗口柔圆角 + 圆形头像 + Apple 开关 + 内部锐利直角块</div>
+      <div id="screenCode" class="mono">ModManagerUI.cs</div>
+    </div>
+
+    <section class="game-stage" id="gameStage">
+
+      <!-- ==================== 1. MOD 管理器 ==================== -->
+      <div class="flat-window" id="viewModManager">
+        <div class="mm-top">
+          <div class="mm-brand">
+            <h1 class="page-h1">MOD<span>管理器</span></h1>
+            <div class="nav-blocks">
+              <button class="nav-block active" onclick="switchView('mods')">已安装</button>
+              <button class="nav-block" onclick="switchView('bple')">BPLE 工坊</button>
+              <button class="nav-block" onclick="switchView('sim')">Sim 工坊</button>
+            </div>
+          </div>
+
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button class="btn btn-quiet" onclick="showToast('已重新扫描本地与内置 Mod')">刷新</button>
+            <button class="btn btn-close" onclick="showToast('关闭 Mod 管理器')">关闭</button>
+          </div>
+        </div>
+
+        <div class="mm-strip">
+          <div class="kpi-row" id="modKpiRow"></div>
+
+          <div style="display:flex; align-items:center; gap:10px;">
+            <div class="flat-search" style="width:230px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.42"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="text" id="modSearchInput" placeholder="搜索 Mod 名称或作者…" oninput="renderMods()" />
+            </div>
+            <div style="display:flex; gap:4px;" id="modQuickFilter">
+              <button class="flat-tile active" data-mf="all">全部</button>
+              <button class="flat-tile" data-mf="enabled">已启用</button>
+              <button class="flat-tile" data-mf="panel">有面板</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mm-list scroll-y" id="modListContainer"></div>
+
+        <div class="flat-footer">
+          <div class="foot-group">
+            <button class="btn" onclick="showToast('已打开本地 Mods 文件夹')">打开 Mods 目录</button>
+            <button class="btn" onclick="showToast('正在从剪贴板识别并安装…')">从剪贴板安装</button>
+          </div>
+          <div class="foot-group">
+            <span style="font-size:12px; color:var(--text-3); margin-right:6px;">开关变更后重启游戏生效</span>
+            <button class="btn-split" onclick="toggleImportMenu()">
+              <span class="sp-text">导入 Mod</span>
+              <span class="sp-cap">▾</span>
+            </button>
+          </div>
+
+          <div class="flat-popover" id="importPopover">
+            <button class="pop-btn" onclick="toggleImportMenu(false); showToast('打开文件选择器：选择 .zip 插件包')">
+              <div><div style="font-size:13px; font-weight:600;">选择 ZIP 文件</div><small>自动解压并校验清单</small></div>
+              <span>→</span>
+            </button>
+            <button class="pop-btn" onclick="toggleImportMenu(false); showToast('打开目录选择器：选择外部 Mod 文件夹')">
+              <div><div style="font-size:13px; font-weight:600;">选择文件夹</div><small>导入含 manifest.json 的目录</small></div>
+              <span>→</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 2 & 3. BPLE / Sim 工坊 ==================== -->
+      <div class="flat-window hidden" id="viewWorkshop">
+        <div class="ws-shell">
+          <aside class="ws-rail scroll-y">
+            <div class="rail-user">
+              <div style="display:flex; align-items:center; gap:12px;">
+                <div class="avatar-circle">
+                  <svg viewBox="0 0 42 42" width="42" height="42">
+                    <rect width="42" height="42" fill="#b86b52"/>
+                    <circle cx="21" cy="17" r="8" fill="#ffe6d4"/>
+                    <path d="M11 16c1-7 6-10 10-10s9 3 10 10c-3-3.5-6-4.5-10-4.5S14 12.5 11 16z" fill="#8f4c34"/>
+                    <path d="M7 42c2-9 7-13 14-13s12 4 14 13z" fill="#2c3a52"/>
+                  </svg>
+                </div>
+                <div style="min-width:0; flex:1;">
+                  <div style="font-size:14.5px; font-weight:600;">AEDscol</div>
+                  <div class="mono" style="font-size:11px; color:var(--text-3); margin-top:2px;">ID 12366175</div>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; justify-content:space-between; font-size:11.5px;">
+                <span style="color:var(--success-text);">快捷密码已保存</span>
+                <button class="btn btn-quiet btn-sm" style="height:24px; padding:0 8px;" onclick="showToast('打开我的资料设置')">编辑资料</button>
+              </div>
+              <button class="btn-split" style="width:100%;" onclick="openSubmitModal()">
+                <span class="sp-text">投稿作品</span>
+                <span class="sp-cap">＋</span>
+              </button>
+            </div>
+
+            <div>
+              <div class="rail-label"><span>我的空间</span></div>
+              <div class="rail-nav">
+                <button class="rail-nav-btn active" data-ws-tab="all" onclick="setWsFilter('tab','all',this)"><span>全部作品</span><span class="mono" style="font-size:11.5px; opacity:0.65;" id="cntAll">4</span></button>
+                <button class="rail-nav-btn" data-ws-tab="mine" onclick="setWsFilter('tab','mine',this)"><span>我的上传</span><span class="mono" style="font-size:11.5px; opacity:0.65;" id="cntMine">1</span></button>
+                <button class="rail-nav-btn" data-ws-tab="downloaded" onclick="setWsFilter('tab','downloaded',this)"><span>我的下载</span><span class="mono" style="font-size:11.5px; opacity:0.65;" id="cntDown">1</span></button>
+              </div>
+            </div>
+
+            <div>
+              <div class="rail-label"><span>内容分类</span></div>
+              <div class="tile-grid-2" id="wsTypeChips">
+                <button class="flat-tile active" onclick="setWsFilter('type','all',this)">全部</button>
+                <button class="flat-tile" onclick="setWsFilter('type','save',this)">存档</button>
+                <button class="flat-tile" onclick="setWsFilter('type','addon',this)">插件包</button>
+                <button class="flat-tile" onclick="setWsFilter('type','other',this)">其他</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="rail-label">
+                <span>适配版本</span>
+                <button class="btn btn-quiet btn-sm" style="height:20px; padding:0 6px; font-size:11px;" onclick="resetWsFilters()">重置</button>
+              </div>
+              <div class="tile-grid-2" id="wsVerChips">
+                <button class="flat-tile active" onclick="setWsFilter('ver','all',this)">全部</button>
+                <button class="flat-tile" onclick="setWsFilter('ver','orig',this)">原版</button>
+                <button class="flat-tile" onclick="setWsFilter('ver','star',this)">星海</button>
+                <button class="flat-tile" onclick="setWsFilter('ver','rc',this)">RC版</button>
+                <button class="flat-tile" onclick="setWsFilter('ver','taffy',this)">塔菲</button>
+              </div>
+            </div>
+          </aside>
+
+          <div class="ws-content">
+            <div class="ws-top">
+              <div style="display:flex; align-items:center; gap:18px;">
+                <h1 class="page-h1" id="wsHeaderTitle">BPLE<span>工坊</span></h1>
+                <div class="nav-blocks">
+                  <button class="nav-block" id="wsQuickBple" style="height:30px; padding:0 14px; font-size:12px;" onclick="switchView('bple')">BPLE</button>
+                  <button class="nav-block" id="wsQuickSim" style="height:30px; padding:0 14px; font-size:12px;" onclick="switchView('sim')">Sim</button>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="btn btn-quiet" onclick="showToast('已重新扫描已下载包体类型')">扫描已下载</button>
+                <button class="btn btn-quiet" onclick="showToast('正在同步最新工坊索引…')">刷新</button>
+                <button class="btn" onclick="switchView('mods')">← 返回</button>
+              </div>
+            </div>
+
+            <div class="ws-controls">
+              <div class="flat-search" style="flex:1; max-width:440px;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.42"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="wsSearchInput" placeholder="搜索名称、作者、简介或组件码…" oninput="renderWorkshop()" />
+                <button class="scope-tag" id="wsScopeBtn" onclick="cycleSearchScope()">全部 ▾</button>
+              </div>
+
+              <span style="margin-left:auto; font-size:12px; color:var(--text-3);" id="wsStatusText">4 个内容 · 在线</span>
+
+              <div style="display:flex; gap:4px;">
+                <button class="flat-tile active" id="btnCol1" onclick="setWsCols(1)">一列</button>
+                <button class="flat-tile" id="btnCol2" onclick="setWsCols(2)">两列</button>
+              </div>
+            </div>
+
+            <div class="ws-grid scroll-y" id="wsListContainer"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 4. MOD 设置面板 ==================== -->
+      <div class="modal-mask" id="settingsModalBackdrop" onclick="if(event.target===this) closeSettingsModal()">
+        <div class="flat-modal settings-modal">
+          <aside class="set-rail">
+            <div style="padding:0 6px; font-size:15px; font-weight:700;">Mod 设置</div>
+            <div class="flat-search" style="height:34px; background:var(--canvas);">
+              <input type="text" id="settingsSideSearch" placeholder="筛选 Mod…" style="font-size:12.5px;" oninput="renderSettingsSidebar()" />
+            </div>
+            <div class="set-rail-list scroll-y" id="settingsSidebarList"></div>
+          </aside>
+
+          <div class="set-main">
+            <div class="set-header">
+              <div style="min-width:0;">
+                <div style="font-size:17px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" id="settingsModalName">AI Agent 桥接 (MCP/CLI)</div>
+                <div class="mono" style="font-size:11.5px; color:var(--text-3); margin-top:2px;" id="settingsModalMeta">v1.0.0 · 作者 bpsim</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="btn btn-warn" onclick="showToast('确认立即重启游戏？')">重启游戏</button>
+                <button class="btn btn-quiet" onclick="showToast('已恢复当前 Mod 默认设置')">恢复默认</button>
+                <button class="btn btn-close" onclick="closeSettingsModal()">关闭</button>
+              </div>
+            </div>
+
+            <div class="set-body scroll-y" id="settingsDetailBody"></div>
+
+            <div class="flat-footer">
+              <div class="foot-group">
+                <button class="btn btn-danger" id="settingsDeleteBtn" onclick="showToast('弹出确认框：删除不可撤销')">删除这个 Mod</button>
+                <span style="font-size:12px; color:var(--text-3);" id="settingsDeleteHint">删除不可撤销；内置 Mod 仅可禁用。</span>
+              </div>
+              <span class="mono" style="font-size:11px; color:var(--text-3);">Mods/ModSettings.xml</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 5. 工坊投稿弹窗 ==================== -->
+      <div class="modal-mask" id="submitModalBackdrop" onclick="if(event.target===this) closeSubmitModal()">
+        <div class="flat-modal submit-modal">
+          <div class="submit-body">
+            <!-- 左区：扁平表单 -->
+            <div class="submit-form scroll-y">
+              <div style="display:flex; align-items:baseline; justify-content:space-between;">
+                <h2 class="page-h1" style="font-size:18px;" id="submitModalTitle">Sim 工坊<span>投稿</span></h2>
+                <span style="font-size:11.5px; color:var(--text-3);">同步发布至 GitHub 和 Gitee</span>
+              </div>
+
+              <div class="f-item">
+                <div class="f-lbl"><span>内容类型</span></div>
+                <div class="grid-3" id="subTypeSeg">
+                  <button class="flat-tile active" style="height:36px;" onclick="setSubmitType('addon', this)">提交 Mod</button>
+                  <button class="flat-tile" style="height:36px;" onclick="setSubmitType('save', this)">存档</button>
+                  <button class="flat-tile" style="height:36px;" onclick="setSubmitType('other', this)">其他</button>
+                </div>
+              </div>
+
+              <div class="f-item">
+                <div class="f-lbl"><span>选择内容</span><small>上限 20 MB</small></div>
+                <div class="pick-box">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button class="btn btn-sm" id="subPickZipBtn" onclick="mockPickContent('zip')">选 ZIP</button>
+                    <button class="btn btn-sm" id="subPickMgrBtn" onclick="mockPickContent('mgr')">从管理器选择</button>
+                    <button class="btn btn-success btn-sm" onclick="mockPickContent('cur')">当前存档</button>
+                  </div>
+                  <div class="pick-info" id="subPickedStatus">尚未选择文件</div>
+                </div>
+              </div>
+
+              <div class="f-row-2">
+                <div class="f-item">
+                  <div class="f-lbl"><span>名称</span></div>
+                  <input class="flat-input" id="subNameInput" placeholder="例如：我的零件包" oninput="updateLiveSubmitPreview()" />
+                </div>
+                <div class="f-item">
+                  <div class="f-lbl"><span>版本</span></div>
+                  <input class="flat-input mono" id="subVerInput" value="1.0.0" oninput="updateLiveSubmitPreview()" />
+                </div>
+              </div>
+
+              <div class="f-item" id="subSaveVerRow" style="display:none;">
+                <div class="f-lbl"><span>存档版本</span><small>仅投稿存档时显示</small></div>
+                <div style="display:flex; flex-wrap:wrap; gap:4px;">
+                  <button class="flat-tile" onclick="selectSingleTile(this)">原版</button>
+                  <button class="flat-tile" onclick="selectSingleTile(this)">O</button>
+                  <button class="flat-tile" onclick="selectSingleTile(this)">A</button>
+                  <button class="flat-tile" onclick="selectSingleTile(this)">B</button>
+                  <button class="flat-tile active" onclick="selectSingleTile(this)">BPSim</button>
+                  <button class="flat-tile" onclick="selectSingleTile(this)">C</button>
+                </div>
+              </div>
+
+              <div class="f-item">
+                <div class="f-lbl"><span>适配版本</span><small>可多选</small></div>
+                <div style="display:flex; flex-wrap:wrap; gap:4px;">
+                  <button class="flat-tile active" onclick="this.classList.toggle('active')">原版</button>
+                  <button class="flat-tile" onclick="this.classList.toggle('active')">星海</button>
+                  <button class="flat-tile" onclick="this.classList.toggle('active')">RC版</button>
+                  <button class="flat-tile" onclick="this.classList.toggle('active')">塔菲</button>
+                </div>
+              </div>
+
+              <div class="f-item">
+                <div class="f-lbl"><span>简介</span></div>
+                <div class="flat-textarea">
+                  <textarea id="subSummaryInput" placeholder="简述功能、安装说明或玩法亮点…" oninput="updateLiveSubmitPreview()"></textarea>
+                  <div class="flat-textarea-bar">
+                    <span id="subCharCount">0 / 5000</span>
+                    <button class="btn btn-quiet btn-sm" style="height:24px; font-size:11.5px;" onclick="showToast('打开全屏简介编辑器')">全屏编辑 →</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="f-item">
+                <div class="f-lbl"><span>开发者名</span><small class="mono">ID 12366175</small></div>
+                <input class="flat-input" id="subAuthorInput" value="AEDscol" oninput="updateLiveSubmitPreview()" />
+              </div>
+            </div>
+
+            <!-- 右区：深色扁平视觉包装区 -->
+            <div class="submit-media scroll-y">
+              <div style="display:flex; justify-content:flex-end;">
+                <button class="btn btn-close btn-sm" onclick="closeSubmitModal()">关闭</button>
+              </div>
+
+              <div class="f-item">
+                <div class="f-lbl"><span>封面 · 16:9</span><small id="subCoverStatus">未设置</small></div>
+                <div class="cover-16x9" id="subCoverPreview"><div class="cover-empty">NO PREVIEW</div></div>
+                <div class="grid-3">
+                  <button class="btn btn-sm" onclick="toggleMockCover('shot')">截图作封面</button>
+                  <button class="btn btn-sm" onclick="toggleMockCover('file')">浏览文件</button>
+                  <button class="btn btn-quiet btn-sm" style="background:var(--canvas);" onclick="toggleMockCover('clear')">清除</button>
+                </div>
+              </div>
+
+              <div class="f-item">
+                <div class="f-lbl"><span>作者头像</span><small id="subAvatarStatus" style="color:var(--success-text);">已自动填入</small></div>
+                <div style="display:flex; gap:14px; align-items:center;">
+                  <div class="avatar-circle" id="subAvatarBox" style="width:54px; height:54px;">
+                    <svg viewBox="0 0 42 42" width="54" height="54">
+                      <rect width="42" height="42" fill="#b86b52"/>
+                      <circle cx="21" cy="17" r="8" fill="#ffe6d4"/>
+                      <path d="M11 16c1-7 6-10 10-10s9 3 10 10c-3-3.5-6-4.5-10-4.5S14 12.5 11 16z" fill="#8f4c34"/>
+                      <path d="M7 42c2-9 7-13 14-13s12 4 14 13z" fill="#2c3a52"/>
+                    </svg>
+                  </div>
+                  <div class="grid-2" style="flex:1;">
+                    <button class="btn btn-sm" onclick="setMockAvatar(true)">用我的头像</button>
+                    <button class="btn btn-quiet btn-sm" style="background:var(--canvas);" onclick="setMockAvatar(false)">不使用</button>
+                    <button class="btn btn-sm" onclick="showToast('选择本地图片')">浏览文件</button>
+                    <button class="btn btn-sm" onclick="showToast('粘贴图片路径')">粘贴路径</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="f-item" style="margin-top:auto;">
+                <div class="f-lbl"><span>工坊列表预览</span></div>
+                <div class="live-card">
+                  <div class="live-thumb" id="liveMiniThumb">无预览</div>
+                  <div style="flex:1; min-width:0; padding:0 12px;">
+                    <div style="font-size:13px; font-weight:600; color:var(--mine-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" id="livePreviewTitle">未命名作品</div>
+                    <div style="font-size:11px; color:var(--text-3); margin-top:2px;" id="livePreviewMeta">v1.0.0 · 插件包 · AEDscol</div>
+                  </div>
+                  <span class="btn btn-success btn-sm" style="pointer-events:none; margin-right:10px;" id="livePreviewCta">安装</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flat-footer" style="background:#0e1116;">
+            <span style="font-size:12px; color:var(--text-2);">发布后作品会出现在工坊列表</span>
+            <div class="foot-group">
+              <button class="btn btn-quiet" onclick="closeSubmitModal()">取消</button>
+              <button class="btn-split" onclick="showToast('正在发布到工坊…'); closeSubmitModal();">
+                <span class="sp-text">发布到工坊</span>
+                <span class="sp-cap">→</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 作品详情弹窗 ==================== -->
+      <div class="modal-mask" id="detailModalBackdrop" onclick="if(event.target===this) closeDetailModal()">
+        <div class="flat-modal detail-modal">
+          <div class="set-header">
+            <div style="display:flex; align-items:baseline; gap:10px;">
+              <h2 style="font-size:18px; font-weight:700;" id="detailTitle">作品详情</h2>
+              <span class="mono" style="font-size:12px; color:var(--text-3);" id="detailVer">v1.0.0</span>
+            </div>
+            <button class="btn btn-close btn-sm" onclick="closeDetailModal()">关闭</button>
+          </div>
+          <div class="detail-content">
+            <div class="detail-hero">
+              <div class="cover-16x9" id="detailCover"></div>
+              <div style="display:flex; flex-direction:column; gap:12px;">
+                <div style="display:flex; align-items:center; gap:11px;">
+                  <div class="avatar-circle" id="detailAvatar"></div>
+                  <div>
+                    <div style="font-size:14.5px; font-weight:600;" id="detailAuthor"></div>
+                    <div class="mono" style="font-size:11.5px; color:var(--text-3);" id="detailDevId"></div>
+                  </div>
+                </div>
+                <div style="display:flex; gap:5px; flex-wrap:wrap;" id="detailTags"></div>
+                <div class="meta-blocks" style="margin-top:auto;">
+                  <div class="meta-b"><div class="meta-k">体积</div><div class="meta-v" id="detailSize"></div></div>
+                  <div class="meta-b"><div class="meta-k">组件码</div><div class="meta-v" id="detailCode"></div></div>
+                </div>
+              </div>
+            </div>
+            <div class="detail-desc scroll-y" id="detailSummary"></div>
+          </div>
+          <div class="flat-footer">
+            <div class="foot-group">
+              <button class="btn btn-success btn-lg" id="detailPrimaryAct" onclick="showToast('开始处理…'); closeDetailModal();">下载</button>
+              <button class="btn" id="detailEditBtn" onclick="showToast('打开编辑投稿信息')">编辑信息</button>
+              <button class="btn btn-danger" id="detailDelBtn" onclick="showToast('打开删除确认')">删除</button>
+            </div>
+            <button class="btn btn-quiet" onclick="closeDetailModal()">关闭</button>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ==================== 设计规范与 UGUI 落地 ==================== -->
+    <section class="spec-wrap" id="viewSpec">
+      <div class="spec-card">
+        <h3>V4 直角扁平化核心原则 <span>完全重做版</span></h3>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+          <button class="btn-split"><span class="sp-text">拼接主操作</span><span class="sp-cap">→</span></button>
+          <button class="btn btn-primary">主色扁平块</button>
+          <button class="btn">中性扁平块</button>
+          <button class="btn btn-success">下载 / 安装</button>
+          <button class="btn btn-danger">删除</button>
+          <div class="ios-switch on" onclick="this.classList.toggle('on')"></div>
+        </div>
+        <ul class="spec-ul">
+          <li><strong>彻底去掉亮色线外框：</strong>所有窗口、弹窗、卡片、按钮、侧栏全部采用 <code>border: none</code>，完全依靠三级冷灰明度差（<code>#11141A → #161920 → #20242D</code>）与窗口柔和投影区分层级。</li>
+          <li><strong>纯扁平色块拼贴（参考 #1 / #7 / #12 / #14 / #20）：</strong>选态直接切为实色主块，不靠生硬边框；主操作采用标志性直角拼接箭头块（<code>[ 导入 Mod | ▾ ]</code>、<code>[ 投稿作品 | ＋ ]</code>、<code>[ 发布到工坊 | → ]</code>）；工坊卡片封面图边齐平零内边距。</li>
+          <li><strong>克制的「部分圆角」点缀：</strong>仅在窗口/弹窗最外框（<code>10px</code>）、用户头像（正圆）与 Apple <code>ToggleSwitch</code>（胶囊）使用圆角，与内部锐利 <code>0px</code> 扁平色块形成高级的刚柔对比。</li>
+        </ul>
+      </div>
+
+      <div class="spec-card">
+        <h3>Unity UGUI 改造对应关系 <span>极低实现复杂度</span></h3>
+        <ul class="spec-ul">
+          <li><strong>零描边负担：</strong>去掉描边后，绝大多数内部按钮、卡片、输入区与侧栏只需标准纯白 <code>Image</code> + <code>UiPalette</code> 颜色即可实现，性能高且与 <code>UiTheme</code> 10 套配色天然无缝兼容。</li>
+          <li><strong>选择性圆角资源：</strong>仅在窗口外壳（<code>ModUiKit.Rounded(10)</code>）、头像圆形遮罩、以及原生 <code>ToggleSwitch</code> 保留圆角。</li>
+          <li><strong>落地文件：</strong><code>ModUiKit.cs</code>、<code>WorkshopUi.cs</code>、<code>ModManagerUI.cs</code>、<code>ModSettingsPanel.cs</code>、<code>WorkshopInterface.cs</code>（含修复原投稿页 2307 行截图按钮锚点溢出 Bug）、<code>ToggleSwitch.cs</code>。</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const PALETTES = [
+  { id: 'default',       name: '默认深蓝', accent: '#00468f', cap: '#00356e', bright: '#3ea0ff', second: '#1f934d', gray: 0.125, sai: false },
+  { id: 'sai-dark',      name: 'SAI 深灰', accent: '#5a5a7d', cap: '#464663', bright: '#9b9be0', second: '#43ba55', gray: 0.135, sai: true },
+  { id: 'blue-orange',   name: '蓝橙',     accent: '#236ee0', cap: '#1a57b5', bright: '#5ba4ff', second: '#e88b3a', gray: 0.125, sai: false },
+  { id: 'red-green',     name: '红绿',     accent: '#cc3535', cap: '#a32626', bright: '#ff6666', second: '#2da859', gray: 0.13,  sai: false },
+  { id: 'yellow-purple', name: '黄紫',     accent: '#c99b1e', cap: '#a17a12', bright: '#f2c94c', second: '#9b51e0', gray: 0.135, sai: false },
+  { id: 'pink-green',    name: '粉绿',     accent: '#cc4e88', cap: '#a6396b', bright: '#f078af', second: '#27ae60', gray: 0.135, sai: false },
+];
+
+function hex2rgb(h) { const n = parseInt(h.slice(1), 16); return [(n>>16)&255, (n>>8)&255, n&255]; }
+function lerp(a, b, t) { return [Math.round(a[0]+(b[0]-a[0])*t), Math.round(a[1]+(b[1]-a[1])*t), Math.round(a[2]+(b[2]-a[2])*t)]; }
+function rgb(c) { return `rgb(${c[0]},${c[1]},${c[2]})`; }
+
+function applyPalette(p) {
+  const r = document.documentElement.style;
+  const acc = hex2rgb(p.accent), cap = hex2rgb(p.cap), sec = hex2rgb(p.second);
+  const g = Math.round(p.gray * 255), W = [255,255,255], B = [0,0,0];
+  const canvas = p.sai ? [30,30,32] : lerp([Math.round(g*0.68), Math.round(g*0.76), Math.round(g*0.92)], acc, 0.03);
+  const rail = lerp(canvas, B, 0.24);
+  const block = lerp(canvas, W, 0.055);
+  const blockHover = lerp(block, W, 0.055);
+
+  r.setProperty('--canvas', rgb(canvas));
+  r.setProperty('--rail', rgb(rail));
+  r.setProperty('--block', rgb(block));
+  r.setProperty('--block-hover', rgb(blockHover));
+  r.setProperty('--block-active', rgb(lerp(blockHover, W, 0.04)));
+  r.setProperty('--accent', rgb(acc));
+  r.setProperty('--accent-hover', rgb(lerp(acc, W, 0.1)));
+  r.setProperty('--accent-cap', rgb(cap));
+  r.setProperty('--accent-bright', p.bright);
+  const suc = lerp([28, 140, 72], sec, 0.22);
+  r.setProperty('--success', rgb(suc));
+  r.setProperty('--success-hover', rgb(lerp(suc, W, 0.1)));
+
+  document.querySelectorAll('.sw-btn').forEach(b => b.classList.toggle('active', b.dataset.pid === p.id));
+}
+
+const MODS = [
+  { id: 'ai-agent', name: 'AI Agent 桥接 (MCP/CLI)', version: '1.0.0', author: 'bpsim', source: '已安装', builtIn: false, enabled: true, loaded: true, panels: ['Agent 面板'], desc: '本地 HTTP / MCP 服务桥接', dir: 'Mods/BpsimAgentBridge', guid: '7a41d8c2-91e4-4c8b-b2a0-0019f4e2a101', settings: [
+    { key: 'autoStart', type: 'bool', title: '启用 Mod 时自动启动服务', desc: '开启后加载本 Mod 即启动 MCP/CLI', value: true },
+    { key: 'port', type: 'number', title: '监听端口', desc: '本地 HTTP / MCP 监听端口（默认 27182）', value: '27182' },
+    { key: 'allowLan', type: 'bool', title: '允许局域网接入（需令牌）', desc: '关闭时仅监听 127.0.0.1（本机 PC / 安卓）', value: false },
+    { key: 'loopbackToken', type: 'bool', title: '回环地址强制校验令牌', desc: '关闭时本机 127.0.0.1 免令牌，方便安卓', value: false },
+    { key: 'token', type: 'token', title: '访问令牌（留空自动生成）', desc: '局域网接入或回环鉴权使用的 Bearer Token', value: 'nZqCDY6mOJ7iyhZhasl9gzieaMBL9' },
+  ]},
+  { id: 'bpir', name: 'BPIR 兼容 Mod', version: '1.2.0', author: 'yctf123123 / bpsim 移植', source: '内置', builtIn: true, enabled: false, loaded: false, panels: [], desc: '兼容 BPIR 部件与存档扩展参数', dir: 'StreamingAssets/BuiltInMods/BPIRCompat', guid: '5c82b1f0-3d21-48f3-891c-3f2014c99b02', settings: [] },
+  { id: 'bple-levels', name: 'BPLE 内置关卡', version: '1.0.0', author: 'bpsim', source: '外部目录', builtIn: false, enabled: true, loaded: true, panels: [], desc: '274 个 BPLE 内置关卡资源包', dir: 'Mods/BpleBuiltInLevels', guid: '9e20a7b4-882a-4d15-994e-1b7c3d8e5f03', settings: [{ key: 'mode', type: 'enum', title: '关卡加载模式', desc: '控制主菜单关卡列表合并方式', value: 'merge', options: ['合并到内置列表', '独立分类显示', '覆盖默认列表'] }] },
+  { id: 'bpreboot', name: 'bpreboot 特殊部件', version: '0.1.0', author: 'bpsim 移植', source: '内置', builtIn: true, enabled: false, loaded: false, panels: [], desc: '扩展机械与特殊装饰部件', dir: 'StreamingAssets/BuiltInMods/BpRebootParts', guid: '2b33c9e1-1182-4a90-a7d2-8812f3c4e004', settings: [] },
+  { id: 'tri-hinge', name: '三角铰链分离器', version: '0.1.0', author: 'bpsim project', source: '内置', builtIn: true, enabled: false, loaded: false, panels: [], desc: '三角结构专用铰链分离器', dir: 'StreamingAssets/BuiltInMods/TriHinge', guid: '4f12a0d9-62a1-4b33-91cc-2a7d91e5b005', settings: [] },
+  { id: 'level-editor', name: '关卡编辑器', version: '0.5.0', author: 'bpsim', source: '已安装', builtIn: false, enabled: true, loaded: false, panels: ['编辑器', '导出关卡'], desc: '场景障碍与目标区域可视化编辑工具', dir: 'Mods/LevelEditor', guid: '11d4f90a-5e30-4f88-9022-6c3a4b5d6e06', settings: [{ key: 'gridSnap', type: 'bool', title: '默认开启网格吸附', desc: '摆放地形与障碍时按 0.5m 对齐', value: true }] },
+  { id: 'sample-plugin', name: '示例插件', version: '0.1.0', author: 'bpsim', source: '已安装', builtIn: false, enabled: false, loaded: false, panels: ['示例面板'], desc: '官方 Mod 扩展模板', dir: 'Mods/SamplePlugin', guid: '88a1c3f4-1122-4334-8556-77889900a007', settings: [] },
+  { id: 'netease', name: '网易云音乐', version: '1.0.0', author: 'bpsim', source: '已安装', builtIn: false, enabled: false, loaded: false, panels: ['播放器'], desc: '游戏内嵌音乐播放器', dir: 'Mods/NeteaseMusic', guid: 'aa12bb34-cc56-4dd7-8ee9-ff0011223308', settings: [] },
+  { id: 'iron-wheel', name: '铁支架轮', version: '0.2.0', author: 'bpsim', source: '内置', builtIn: true, enabled: false, loaded: false, panels: [], desc: '高强度铁质支架轮变体', dir: 'StreamingAssets/BuiltInMods/IronWheel', guid: 'cc34dd56-ee78-4ff9-9001-112233445509', settings: [] }
+];
+
+const WORKSHOP_BPLE = [
+  { id: 'bpsim-1', name: 'bpsim1号机', type: 'save', version: '1.0.0', size: '3.1 KB', saveTarget: '存档→BPSim / bpsim1号机', affectsSim: true, script: false, code: '16604698', summary: '原野制作的 bpsim 测试存档。', author: 'miuna-AEDscol', devId: '12366175', mine: true, installed: false, staged: false, bpVers: ['orig', 'star'], coverSvg: 'ship' },
+  { id: 'cm-2', name: 'Cruise Missile 2', type: 'save', version: '1.0.0', size: '2.6 KB', saveTarget: '存档→B / Level_Sandbox_06_6', affectsSim: true, script: false, code: '2135392', summary: '改进型巡航导弹结构，增强俯仰稳定与末端落点精度。', author: '7-а класс', devId: '', mine: false, installed: true, staged: true, bpVers: ['orig', 'rc'], coverSvg: 'missile' },
+  { id: 'cm-1', name: 'Cruise missile', type: 'save', version: '1.0.0', size: '1.6 KB', saveTarget: '存档→B / Level_Sandbox_06_7', affectsSim: true, script: false, code: '16334109', summary: 'Довольно «умная» крылатая ракета. Она использует датчик скорости и конденсатор, чтобы начать снижение в заданной координате X. Изменение числа на потенциометре меняет дальность полета приблизительно на 60.', author: '7-а класс', devId: '', mine: false, installed: false, staged: false, bpVers: ['orig'], coverSvg: null },
+  { id: 'mil-veh', name: 'Military Vehicle', type: 'save', version: '1.0.0', size: '165.5 KB', saveTarget: '存档→B / 1DDD5DE991D1E4ACCFC3', affectsSim: true, script: false, code: '', summary: 'A truck/car that has real suspension and armor on the hood and front, armed with a turret in the back.', author: 'PigLife', devId: '5409366', mine: false, installed: false, staged: false, bpVers: ['orig', 'taffy'], coverSvg: null }
+];
+
+const WORKSHOP_SIM = [
+  { id: 'sim-bple-levels', name: 'BPLE 内置关卡', type: 'addon', version: '1.0.0', size: '23.41 MB', saveTarget: '', affectsSim: true, script: true, code: '2978681', summary: '把原本随游戏分发的 274 个 BPLE 内置关卡 (index.json / levels / contraptions / textures / prefabs.json) 剥离成可选 Mod，启用后由 ModLevels.SetBuiltInRoot 把关卡数据根目录指向本 Mod 自带的 BpsimLevels 目录。', author: 'bpsim', devId: '12366175', mine: true, installed: false, staged: false, bpVers: ['orig', 'star'], coverSvg: null },
+  { id: 'sim-agent-bridge', name: 'AI Agent 桥接 (MCP/CLI)', type: 'addon', version: '1.0.0', size: '412 KB', saveTarget: '', affectsSim: false, script: true, code: '8821045', summary: '提供标准 MCP 工具接口与命令行桥接能力，允许外部 AI 助手检查载具结构并运行模拟验证。', author: 'bpsim', devId: '12366175', mine: true, installed: true, staged: false, bpVers: ['orig'], coverSvg: 'circuit' }
+];
+
+let currentView = 'mods', activeCatalog = 'bple', modQuickFilter = 'all';
+let wsState = { tab: 'all', type: 'all', ver: 'all', scopeIdx: 0, cols: 1 };
+const SCOPES = ['全部', '名称', '作者', '简介', '作者ID', '组件码'];
+let selectedSettingsModId = 'ai-agent', submitType = 'addon', mockHasCover = false;
+
+function renderCover(kind) {
+  if (kind === 'ship') return `<svg viewBox="0 0 204 118" width="100%" height="100%" style="background:#080a0e; display:block;"><g transform="translate(36,26)"><polygon points="10,32 130,10 130,54" fill="#2b3342"/><polygon points="32,32 112,18 112,46" fill="#c95b5b" opacity="0.6"/><rect x="50" y="24" width="44" height="16" fill="#3ea0ff" opacity="0.4"/></g></svg>`;
+  if (kind === 'missile') return `<svg viewBox="0 0 204 118" width="100%" height="100%" style="background:#141820; display:block;"><rect x="0" y="92" width="204" height="26" fill="#1e2430"/><rect x="120" y="58" width="24" height="34" fill="#3a4252"/><rect x="152" y="48" width="26" height="44" fill="#465063"/><g transform="translate(24,24) rotate(13)"><rect x="0" y="10" width="76" height="14" fill="#3a74c4"/><polygon points="76,10 96,17 76,24" fill="#d14c49"/></g></svg>`;
+  if (kind === 'circuit') return `<svg viewBox="0 0 204 118" width="100%" height="100%" style="background:#0c1420; display:block;"><path d="M22 59 H72 L88 40 H140 M72 59 L88 78 H168 M140 40 H182" stroke="#3ea0ff" stroke-width="2" fill="none" opacity="0.75"/><rect x="52" y="45" width="34" height="28" fill="#00468f"/><text x="69" y="63" fill="#fff" font-size="10" font-family="monospace" text-anchor="middle">MCP</text></svg>`;
+  return `<div class="cover-empty">NO PREVIEW</div>`;
+}
+
+function renderMods() {
+  const q = (document.getElementById('modSearchInput').value || '').trim().toLowerCase();
+  const list = document.getElementById('modListContainer');
+  const filtered = MODS.filter(m => {
+    if (modQuickFilter === 'enabled' && !m.enabled) return false;
+    if (modQuickFilter === 'panel' && !m.panels.length) return false;
+    if (q && !(m.name.toLowerCase().includes(q) || m.author.toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  const en = MODS.filter(m => m.enabled).length, ld = MODS.filter(m => m.loaded).length;
+  document.getElementById('modKpiRow').innerHTML = `
+    <div class="kpi-tile"><span class="kpi-val">${MODS.length}</span><span class="kpi-lbl">已安装</span></div>
+    <div class="kpi-tile"><span class="kpi-val" style="color:var(--success-text);">${ld}</span><span class="kpi-lbl">已加载</span></div>
+    <div class="kpi-tile"><span class="kpi-val" style="color:var(--accent-bright);">${en}</span><span class="kpi-lbl">启用</span></div>
+  `;
+
+  if (!filtered.length) {
+    list.innerHTML = `<div style="margin:auto; padding:56px; color:var(--text-3); font-size:13px;">没有匹配的 Mod</div>`;
+    return;
+  }
+
+  list.innerHTML = filtered.map(m => {
+    const hasPanel = m.panels.length > 0;
+    const status = m.loaded ? `<span class="flat-badge ok">已加载</span>`
+      : m.enabled ? `<span class="flat-badge" style="color:var(--accent-bright);">待生效</span>`
+      : `<span style="font-size:11.5px; color:var(--text-3);">未加载</span>`;
+    const src = (m.source === '内置' || m.source === '外部目录') ? `<span class="flat-badge">${m.source}</span>` : '';
+
+    return `
+      <div class="mod-block ${m.enabled ? 'enabled' : ''} ${m.loaded ? 'loaded' : ''}">
+        <div class="mod-info">
+          <div class="mod-head">
+            <span class="mod-title">${m.name}</span>
+            <span class="mono" style="font-size:11.5px; color:var(--text-3);">v${m.version}</span>
+            ${src}
+            ${status}
+          </div>
+          <div class="mod-desc">作者 ${m.author} · ${m.desc}</div>
+        </div>
+        <div class="mod-ctrl">
+          <button class="btn ${hasPanel ? 'btn-primary' : 'btn-quiet'}" style="min-width:80px;" ${hasPanel ? '' : 'disabled'}
+            onclick="showToast('打开 ${m.name}：${m.panels.join(' / ')}')">${m.panels.length > 1 ? '面板 ▾' : '面板'}</button>
+          <button class="btn btn-sq" style="background:var(--rail);" title="设置" onclick="openSettingsModal('${m.id}')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+          <div class="ios-switch ${m.enabled ? 'on' : ''}" onclick="toggleMod('${m.id}')"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function toggleMod(id) {
+  const m = MODS.find(x => x.id === id);
+  if (!m) return;
+  m.enabled = !m.enabled;
+  if (!m.enabled) m.loaded = false;
+  renderMods();
+  if (document.getElementById('settingsModalBackdrop').classList.contains('open')) {
+    renderSettingsSidebar(); renderSettingsDetail();
+  }
+  showToast(`${m.name} 已${m.enabled ? '启用' : '禁用'}`);
+}
+
+function getCatalog() { return activeCatalog === 'sim' ? WORKSHOP_SIM : WORKSHOP_BPLE; }
+
+function renderWorkshop() {
+  const items = getCatalog();
+  const q = (document.getElementById('wsSearchInput').value || '').trim().toLowerCase();
+  document.getElementById('wsHeaderTitle').innerHTML = activeCatalog === 'sim' ? 'Sim<span>工坊</span>' : 'BPLE<span>工坊</span>';
+  document.getElementById('wsQuickBple').classList.toggle('active', activeCatalog === 'bple');
+  document.getElementById('wsQuickSim').classList.toggle('active', activeCatalog === 'sim');
+
+  document.getElementById('cntAll').textContent = items.length;
+  document.getElementById('cntMine').textContent = items.filter(x => x.mine).length;
+  document.getElementById('cntDown').textContent = items.filter(x => x.installed).length;
+
+  const shown = items.filter(p => {
+    if (wsState.tab === 'mine' && !p.mine) return false;
+    if (wsState.tab === 'downloaded' && !p.installed) return false;
+    if (wsState.type !== 'all' && p.type !== wsState.type) return false;
+    if (wsState.ver !== 'all' && !p.bpVers.includes(wsState.ver)) return false;
+    if (q && !`${p.name} ${p.author} ${p.summary} ${p.code} ${p.devId}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  document.getElementById('wsStatusText').textContent = `${shown.length} 个内容 · 在线`;
+  const box = document.getElementById('wsListContainer');
+  box.classList.toggle('cols-2', wsState.cols === 2);
+
+  if (!shown.length) {
+    box.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:68px; color:var(--text-3); font-size:13px;">当前筛选条件下暂无内容</div>`;
+    return;
+  }
+
+  box.innerHTML = shown.map(p => {
+    const isSave = p.type === 'save';
+    let cls = 'btn-success', txt = isSave ? (p.staged ? '导入' : '下载') : (p.installed ? '卸载' : '安装');
+    if (!isSave && p.installed) cls = 'btn-danger';
+    if (isSave && p.staged) cls = 'btn-primary';
+
+    const av = p.mine
+      ? `<div class="avatar-circle sm"><svg viewBox="0 0 42 42" width="22" height="22"><rect width="42" height="42" fill="#b86b52"/><circle cx="21" cy="17" r="8" fill="#ffe6d4"/><path d="M7 42c2-9 7-13 14-13s12 4 14 13z" fill="#2c3a52"/></svg></div>`
+      : `<div class="avatar-circle sm">无</div>`;
+    const meta = [p.size, p.saveTarget, p.affectsSim ? '影响模拟' : '不影响模拟', p.code ? `码 ${p.code}` : ''].filter(Boolean).join(' · ');
+
+    return `
+      <div class="ws-card ${p.mine ? 'mine' : ''}" onclick="openDetailModal('${p.id}')">
+        <div class="ws-cover">
+          ${renderCover(p.coverSvg)}
+          <span class="cover-stamp">${isSave ? '存档' : '插件包'}</span>
+        </div>
+        <div class="ws-card-main">
+          <div class="ws-title-line">
+            <span class="ws-card-title">${p.name}</span>
+            <span class="mono" style="font-size:11.5px; color:var(--text-3);">v${p.version}</span>
+            ${p.mine ? '<span class="flat-badge mine">我的</span>' : ''}
+            ${p.script ? '<span class="flat-badge warn">含脚本</span>' : ''}
+          </div>
+          <div class="ws-card-summary">${p.summary}</div>
+          <div class="ws-card-meta">
+            ${av}
+            <span class="ws-card-author">${p.author}</span>
+            ${p.devId ? `<span class="mono">ID ${p.devId}</span>` : ''}
+            <span>·</span>
+            <span>${meta}</span>
+          </div>
+        </div>
+        <div class="ws-card-cta" onclick="event.stopPropagation()">
+          <button class="btn ${cls}" onclick="handleWorkshopAction('${p.id}')">${txt}</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function handleWorkshopAction(id) {
+  const p = getCatalog().find(x => x.id === id);
+  if (!p) return;
+  if (p.type === 'save') {
+    if (!p.staged) { p.staged = true; p.installed = true; showToast(`已下载并暂存「${p.name}」`); }
+    else showToast(`已导入存档「${p.name}」`);
+  } else {
+    p.installed = !p.installed;
+    showToast(p.installed ? `已安装「${p.name}」` : `已卸载「${p.name}」`);
+  }
+  renderWorkshop();
+}
+
+function setWsFilter(kind, val, el) {
+  wsState[kind] = val;
+  if (kind === 'tab') document.querySelectorAll('[data-ws-tab]').forEach(b => b.classList.remove('active'));
+  if (kind === 'type') document.querySelectorAll('#wsTypeChips .flat-tile').forEach(b => b.classList.remove('active'));
+  if (kind === 'ver') document.querySelectorAll('#wsVerChips .flat-tile').forEach(b => b.classList.remove('active'));
+  if (el) el.classList.add('active');
+  renderWorkshop();
+}
+
+function resetWsFilters() {
+  wsState.tab = 'all'; wsState.type = 'all'; wsState.ver = 'all';
+  document.getElementById('wsSearchInput').value = '';
+  document.querySelectorAll('[data-ws-tab]').forEach((b, i) => b.classList.toggle('active', i === 0));
+  document.querySelectorAll('#wsTypeChips .flat-tile').forEach((b, i) => b.classList.toggle('active', i === 0));
+  document.querySelectorAll('#wsVerChips .flat-tile').forEach((b, i) => b.classList.toggle('active', i === 0));
+  renderWorkshop();
+}
+
+function cycleSearchScope() {
+  wsState.scopeIdx = (wsState.scopeIdx + 1) % SCOPES.length;
+  const b = document.getElementById('wsScopeBtn');
+  b.textContent = `${SCOPES[wsState.scopeIdx]} ▾`;
+  b.classList.toggle('active', wsState.scopeIdx !== 0);
+}
+
+function setWsCols(n) {
+  wsState.cols = n;
+  document.getElementById('btnCol1').classList.toggle('active', n === 1);
+  document.getElementById('btnCol2').classList.toggle('active', n === 2);
+  renderWorkshop();
+}
+
+function openSettingsModal(modId = 'ai-agent') {
+  selectedSettingsModId = modId;
+  document.getElementById('settingsModalBackdrop').classList.add('open');
+  renderSettingsSidebar(); renderSettingsDetail();
+}
+function closeSettingsModal() {
+  document.getElementById('settingsModalBackdrop').classList.remove('open');
+  if (currentView === 'settings') switchView('mods');
+}
+
+function renderSettingsSidebar() {
+  const q = (document.getElementById('settingsSideSearch').value || '').trim().toLowerCase();
+  document.getElementById('settingsSidebarList').innerHTML = MODS.filter(m => !q || m.name.toLowerCase().includes(q)).map(m => {
+    const dot = m.loaded ? 'var(--success-text)' : m.enabled ? 'var(--accent-bright)' : 'rgba(255,255,255,0.22)';
+    return `
+      <button class="set-mod-btn ${m.id === selectedSettingsModId ? 'active' : ''}" onclick="selectedSettingsModId='${m.id}'; renderSettingsSidebar(); renderSettingsDetail();">
+        <span class="dot-status" style="background:${dot};"></span>
+        <div style="min-width:0; flex:1;">
+          <div class="set-mod-name">${m.name}</div>
+          <div class="set-mod-sub">v${m.version} · ${m.source}</div>
+        </div>
+      </button>
+    `;
+  }).join('');
+}
+
+function renderSettingsDetail() {
+  const m = MODS.find(x => x.id === selectedSettingsModId) || MODS[0];
+  document.getElementById('settingsModalName').textContent = m.name;
+  document.getElementById('settingsModalMeta').textContent = `v${m.version} · 作者 ${m.author}`;
+  document.getElementById('settingsDeleteBtn').disabled = m.builtIn;
+  document.getElementById('settingsDeleteHint').textContent = m.builtIn ? '内置 Mod 不可删除，可在上方开关禁用。' : '删除不可撤销；将移除本机该 Mod 文件。';
+
+  const declared = !m.settings.length
+    ? `<div class="set-block" style="justify-content:center; color:var(--text-3); font-size:12.5px;">此 Mod 未声明可调参数（Mod.xml &lt;Settings&gt;）</div>`
+    : m.settings.map((s, idx) => {
+        let ctrl = '';
+        if (s.type === 'bool') ctrl = `<div class="ios-switch ${s.value ? 'on' : ''}" onclick="MODS.find(x=>x.id==='${m.id}').settings[${idx}].value=!MODS.find(x=>x.id==='${m.id}').settings[${idx}].value; renderSettingsDetail();"></div>`;
+        else if (s.type === 'number') ctrl = `<input class="flat-input mono" style="text-align:right;" value="${s.value}" />`;
+        else if (s.type === 'token') ctrl = `<input class="flat-input mono" value="${s.value}" /><button class="btn btn-sm" style="background:var(--rail);" onclick="showToast('已复制令牌')">复制</button>`;
+        else if (s.type === 'enum') ctrl = `<select class="flat-input">${s.options.map(o => `<option>${o}</option>`).join('')}</select>`;
+        return `<div class="set-block"><div><div class="set-title">${s.title}</div><div class="set-desc">${s.desc}</div></div><div class="set-ctrl">${ctrl}</div></div>`;
+      }).join('');
+
+  document.getElementById('settingsDetailBody').innerHTML = `
+    <div class="set-block master">
+      <div>
+        <div class="set-title">启用这个 Mod</div>
+        <div class="set-desc">${m.desc}</div>
+      </div>
+      <div class="set-ctrl" style="width:auto;">
+        <span style="font-size:12px; color:${m.enabled ? 'var(--success-text)' : 'var(--text-3)'}; margin-right:6px;">${m.enabled ? '已启用' : '已禁用'}</span>
+        <div class="ios-switch ${m.enabled ? 'on' : ''}" onclick="toggleMod('${m.id}')"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="set-sec-lbl">插件参数</div>
+      <div class="set-stack">${declared}</div>
+    </div>
+
+    <div>
+      <div class="set-sec-lbl">包体信息</div>
+      <div class="meta-blocks">
+        <div class="meta-b"><div class="meta-k">来源</div><div class="meta-v">${m.source}</div></div>
+        <div class="meta-b"><div class="meta-k">版本</div><div class="meta-v">v${m.version}</div></div>
+        <div class="meta-b full"><div class="meta-k">目录</div><div class="meta-v">${m.dir}</div></div>
+        <div class="meta-b full"><div class="meta-k">GUID</div><div class="meta-v">${m.guid}</div></div>
+      </div>
+    </div>
+  `;
+}
+
+function openSubmitModal() {
+  document.getElementById('submitModalTitle').innerHTML = `${activeCatalog === 'sim' ? 'Sim 工坊' : 'BPLE 工坊'}<span>投稿</span>`;
+  document.getElementById('submitModalBackdrop').classList.add('open');
+  updateLiveSubmitPreview();
+}
+function closeSubmitModal() {
+  document.getElementById('submitModalBackdrop').classList.remove('open');
+  if (currentView === 'submit') switchView(activeCatalog);
+}
+function setSubmitType(type, el) {
+  submitType = type;
+  document.querySelectorAll('#subTypeSeg .flat-tile').forEach(b => b.classList.remove('active'));
+  el.classList.add('active');
+  document.getElementById('subSaveVerRow').style.display = type === 'save' ? 'flex' : 'none';
+  document.getElementById('subPickMgrBtn').style.display = type === 'addon' ? 'inline-flex' : 'none';
+  document.getElementById('subPickZipBtn').textContent = type === 'save' ? '浏览存档' : '选 ZIP';
+  updateLiveSubmitPreview();
+}
+function mockPickContent(mode) {
+  const el = document.getElementById('subPickedStatus');
+  el.classList.add('ready');
+  if (mode === 'mgr') {
+    el.textContent = '已选择：关卡编辑器 · v0.5.0（1.84 MB）';
+    document.getElementById('subNameInput').value = '关卡编辑器';
+    document.getElementById('subVerInput').value = '0.5.0';
+  } else if (mode === 'cur') {
+    setSubmitType('save', document.querySelectorAll('#subTypeSeg .flat-tile')[1]);
+    el.textContent = '已同步当前存档：bpsim1号机 · 3.1 KB';
+    document.getElementById('subNameInput').value = 'bpsim1号机';
+  } else {
+    el.textContent = '已选择：custom_parts_pack.zip · 4.26 MB';
+    if (!document.getElementById('subNameInput').value) document.getElementById('subNameInput').value = '自定义零件包';
+  }
+  updateLiveSubmitPreview();
+}
+function toggleMockCover(mode) {
+  const box = document.getElementById('subCoverPreview'), st = document.getElementById('subCoverStatus');
+  if (mode === 'clear') { mockHasCover = false; box.innerHTML = renderCover(null); st.textContent = '未设置'; st.style.color = 'var(--text-3)'; }
+  else { mockHasCover = true; box.innerHTML = renderCover(mode === 'shot' ? 'ship' : 'circuit'); st.textContent = mode === 'shot' ? '已截图' : '已载入'; st.style.color = 'var(--success-text)'; }
+  updateLiveSubmitPreview();
+}
+function setMockAvatar(use) {
+  const box = document.getElementById('subAvatarBox'), st = document.getElementById('subAvatarStatus');
+  if (use) {
+    box.innerHTML = `<svg viewBox="0 0 42 42" width="54" height="54"><rect width="42" height="42" fill="#b86b52"/><circle cx="21" cy="17" r="8" fill="#ffe6d4"/><path d="M11 16c1-7 6-10 10-10s9 3 10 10c-3-3.5-6-4.5-10-4.5S14 12.5 11 16z" fill="#8f4c34"/><path d="M7 42c2-9 7-13 14-13s12 4 14 13z" fill="#2c3a52"/></svg>`;
+    st.textContent = '已使用我的头像'; st.style.color = 'var(--success-text)';
+  } else { box.innerHTML = '无头像'; st.textContent = '不使用'; st.style.color = 'var(--text-3)'; }
+}
+function updateLiveSubmitPreview() {
+  const name = document.getElementById('subNameInput').value.trim() || '未命名作品';
+  const ver = document.getElementById('subVerInput').value.trim() || '1.0.0';
+  const author = document.getElementById('subAuthorInput').value.trim() || 'AEDscol';
+  const sum = document.getElementById('subSummaryInput').value || '';
+  document.getElementById('subCharCount').textContent = `${sum.length} / 5000`;
+  const t = submitType === 'save' ? '存档' : submitType === 'addon' ? '插件包' : '其他';
+  document.getElementById('livePreviewTitle').textContent = submitType === 'save' ? `${name}（存档）` : name;
+  document.getElementById('livePreviewMeta').textContent = `v${ver} · ${t} · ${author}`;
+  document.getElementById('livePreviewCta').textContent = submitType === 'save' ? '下载' : '安装';
+  document.getElementById('liveMiniThumb').innerHTML = mockHasCover ? renderCover('ship') : '无预览';
+}
+function selectSingleTile(el) { el.parentElement.querySelectorAll('.flat-tile').forEach(b => b.classList.remove('active')); el.classList.add('active'); }
+
+function openDetailModal(id) {
+  const p = getCatalog().find(x => x.id === id);
+  if (!p) return;
+  document.getElementById('detailTitle').textContent = p.name;
+  document.getElementById('detailVer').textContent = 'v' + p.version;
+  document.getElementById('detailCover').innerHTML = renderCover(p.coverSvg);
+  document.getElementById('detailAuthor').textContent = p.author;
+  document.getElementById('detailDevId').textContent = p.devId ? `ID ${p.devId}` : '未绑定开发者 ID';
+  document.getElementById('detailAvatar').innerHTML = p.mine
+    ? `<svg viewBox="0 0 42 42" width="42" height="42"><rect width="42" height="42" fill="#b86b52"/><circle cx="21" cy="17" r="8" fill="#ffe6d4"/><path d="M7 42c2-9 7-13 14-13s12 4 14 13z" fill="#2c3a52"/></svg>` : '无';
+  document.getElementById('detailSize').textContent = p.size;
+  document.getElementById('detailCode').textContent = p.code || '—';
+  document.getElementById('detailSummary').textContent = p.summary;
+  document.getElementById('detailTags').innerHTML = `
+    <span class="flat-badge">${p.type === 'save' ? '存档' : '插件包'}</span>
+    ${p.saveTarget ? `<span class="flat-badge">${p.saveTarget}</span>` : ''}
+    ${p.script ? `<span class="flat-badge warn">含脚本</span>` : ''}
+    <span class="flat-badge">${p.affectsSim ? '影响模拟' : '不影响模拟'}</span>
+  `;
+  document.getElementById('detailPrimaryAct').textContent = p.type === 'save' ? (p.staged ? '导入' : '下载') : (p.installed ? '卸载' : '安装');
+  document.getElementById('detailEditBtn').style.display = p.mine ? 'inline-flex' : 'none';
+  document.getElementById('detailDelBtn').style.display = p.mine ? 'inline-flex' : 'none';
+  document.getElementById('detailModalBackdrop').classList.add('open');
+}
+function closeDetailModal() { document.getElementById('detailModalBackdrop').classList.remove('open'); }
+
+function switchView(view) {
+  currentView = view;
+  document.querySelectorAll('.pb-tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
+  const stage = document.getElementById('gameStage'), spec = document.getElementById('viewSpec');
+  const vMods = document.getElementById('viewModManager'), vWs = document.getElementById('viewWorkshop');
+  const code = document.getElementById('screenCode');
+
+  document.getElementById('settingsModalBackdrop').classList.remove('open');
+  document.getElementById('submitModalBackdrop').classList.remove('open');
+  document.getElementById('detailModalBackdrop').classList.remove('open');
+  toggleImportMenu(false);
+
+  if (view === 'spec') {
+    stage.classList.add('hidden'); spec.classList.add('active');
+    code.textContent = 'UiPalette.cs · ModUiKit.cs · WorkshopUi.cs';
+    return;
+  }
+  stage.classList.remove('hidden'); spec.classList.remove('active');
+  if (view === 'mods') {
+    vMods.classList.remove('hidden'); vWs.classList.add('hidden'); renderMods();
+    code.textContent = 'ModManagerUI.cs · 1600×900';
+  } else if (view === 'bple' || view === 'sim') {
+    activeCatalog = view; vMods.classList.add('hidden'); vWs.classList.remove('hidden'); renderWorkshop();
+    code.textContent = `WorkshopInterface.cs · ${view === 'sim' ? 'Sim 工坊' : 'BPLE 工坊'}`;
+  } else if (view === 'settings') {
+    vMods.classList.remove('hidden'); vWs.classList.add('hidden'); renderMods(); openSettingsModal(selectedSettingsModId);
+    code.textContent = 'ModSettingsPanel.cs · 1200×820';
+  } else if (view === 'submit') {
+    activeCatalog = 'sim'; vMods.classList.add('hidden'); vWs.classList.remove('hidden'); renderWorkshop(); openSubmitModal();
+    code.textContent = 'WorkshopInterface.ShowUpload() · 1220×960';
+  }
+}
+
+function toggleImportMenu(force) {
+  const m = document.getElementById('importPopover');
+  m.classList.toggle('open', typeof force === 'boolean' ? force : !m.classList.contains('open'));
+}
+let toastTimer;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2000);
+}
+
+(function init() {
+  const sw = document.getElementById('themeSwatches');
+  PALETTES.forEach(p => {
+    const b = document.createElement('button');
+    b.className = 'sw-btn'; b.dataset.pid = p.id; b.title = p.name;
+    b.style.background = p.accent; b.style.setProperty('--sw2', p.second);
+    b.onclick = () => { applyPalette(p); showToast(`已切换主题：${p.name}`); };
+    sw.appendChild(b);
+  });
+  document.querySelectorAll('.pb-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+  document.querySelectorAll('#modQuickFilter .flat-tile').forEach(btn => {
+    btn.addEventListener('click', () => {
+      modQuickFilter = btn.dataset.mf;
+      document.querySelectorAll('#modQuickFilter .flat-tile').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active'); renderMods();
+    });
+  });
+  applyPalette(PALETTES[0]);
+  renderMods();
+  renderWorkshop();
+})();
+</script>
+</body>
+</html>

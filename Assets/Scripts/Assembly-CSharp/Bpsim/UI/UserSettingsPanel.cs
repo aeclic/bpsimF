@@ -37,6 +37,8 @@ namespace Bpsim.UI
 
 		private DependencyProxy<SimulationSettings> m_simulationSettingsProxy;
 
+		private DependencyProxy<ButtonSettings> m_buttonSettingsProxy;
+
 		private DependencyProxy<InteractionSettings> m_interactionSettingsProxy;
 
 		// ---- 自定义背景 ----
@@ -147,6 +149,9 @@ namespace Bpsim.UI
 			m_settingItems = new List<GameObject>();
 			m_simulationSettingsProxy = new DependencyProxy<SimulationSettings>(UserSettings.Instance.SimulationSettings);
 			AddSettingItems(m_simulationSettingsProxy);
+			m_buttonSettingsProxy = new DependencyProxy<ButtonSettings>(UserSettings.Instance.ButtonSettings);
+			AddSectionHeader("按键系统设置");
+			AddSettingItems(m_buttonSettingsProxy);
 			m_interactionSettingsProxy = new DependencyProxy<InteractionSettings>(UserSettings.Instance.InteractionSettings);
 			AddSettingItems(m_interactionSettingsProxy);
 			BindCustomBackground();
@@ -258,6 +263,7 @@ namespace Bpsim.UI
 				gameObject.transform.SetParent(RowParent, worldPositionStays: false);
 				gameObject.transform.Find("Name").GetComponent<Text>().text = item.Key switch
 				{
+					"ContinuousPlacement" => "长按连续放置",
 					"LevelGridSize" => "关卡网格大小（0.25–4，重载关卡生效）",
 					"BpleLightSystem" => "BPLE 实体光（光柱 / 光盾 / 光箱）",
 					"BpleSpecialUmbrellas" => "BPLE 特殊雨伞功能",
@@ -274,6 +280,14 @@ namespace Bpsim.UI
 					"AlienTNTExplosionCoolingTime" => "外星 TNT 冷却时间（秒）",
 					"AlienTNTTriggerGun" => "外星 TNT 触发手动枪",
 					"BlasterTNTDestroy" => "冲击波 TNT 爆炸后销毁",
+					"ButtonScale" => "按键大小比例",
+					"ScrollViewHeightScale" => "滑动高度比例",
+					"LayoutMode" => "按键布局模式（0=均衡换行，1=填满首行）",
+					"HighPartTypePriority" => "部件类型优先",
+					"MaxSeparationCount" => "最大载具分离数",
+					"DisplayButtonIndex" => "显示按键索引标记",
+					"ButtonIndexQwerty" => "按键索引优化（QWERTY）",
+					"SwitchColorSeparate" => "开关染色分离（染色框按钮变色）",
 					_ => item.Key
 				};
 				m_settingItems.Add(gameObject);
@@ -1155,6 +1169,11 @@ namespace Bpsim.UI
 			UiTheme.Changed -= OnThemeChanged;
 			m_simulationSettingsProxy.Source.Unregister();
 			m_simulationSettingsProxy.Unregister();
+			if (m_buttonSettingsProxy != null)
+			{
+				// 只解绑设置面板自身代理，保留 PartButtonList 对 ButtonSettings 的 PropertyChanged 订阅。
+				m_buttonSettingsProxy.Unregister();
+			}
 			if (m_interactionSettingsProxy != null)
 			{
 				m_interactionSettingsProxy.Source.Unregister();

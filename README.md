@@ -153,6 +153,22 @@ Tools\unity-batch.bat -executeMethod Bpsim.EditorTools.AndroidBuild.Build
 
 输出 `Builds/Android/bpsimF_android.apk`（约 82 MB）。脚本会强制 **GLES3（不启用 Vulkan）**、**ARMv7**、**Mono2x**、`minSdk 22`、普通 APK（非 AAB）；同时剔除 URP 后处理变体，避免一次编译 9 万多个 shader variant。
 
+#### ARM64 包
+
+菜单 `Tools/BPSim/Android/Build APK (ARM64)`，或批处理：
+
+```bat
+Tools\unity-batch.bat -executeMethod Bpsim.EditorTools.AndroidBuild.BuildArm64
+```
+
+输出 `Builds/Android/bpsimF_android_arm64.apk`。ARM64 只能走 **IL2CPP**（这台编辑器的 Android Mono 变体只有 `armeabi-v7a`），并且 Havok 的托管结构体布局与 ARMv7 不同（16/32/48 对 12/16/32），所以两种 ABI 必须分别出包。打包脚本会自动切换 `Assets/Plugins/Android/Havok.Physics.dll` 并校验落盘哈希与 APK 内的 `lib/arm64-v8a/libHavokNative.so`。
+
+⚠️ **当前 IL2CPP 转换会在 URP 处失败**：`Assets/Plugins/Unity.RenderPipelines.*.dll` 是反编译的播放器版，
+`BuddyAllocator.GetNativeArray` 引用的 `NativeArrayUnsafeUtility::SetAtomicSafetyHandle` 无法被 IL2CPP 解析。
+需要先把 URP 换回官方包（manifest 目前没有 `com.unity.render-pipelines.*`）。详见
+[`docs/BPSIM_ANDROID_ARM64.md`](docs/BPSIM_ANDROID_ARM64.md)。
+
+
 ### 打开工程后可能需要的补丁
 
 仓库里提交的二进制**已经处于打过补丁的状态**；只有在你更新 Unity 包、替换 DLL 或重新导入原始包之后才需要重跑。脚本都是幂等的，可反复执行：

@@ -257,6 +257,11 @@ namespace Bpsim.Physics.Anvil
 		public bool IsCreated => m_Created;
 		public static int NativeBridgeVersion => AnvilNative.BridgeVersion;
 		public static bool SupportsCollisionTags => IntPtr.Size == 8 && NativeBridgeVersion >= 4;
+		/// <summary>
+		/// box3d 原生库是否随包分发。Android 包只带 Havok 的 libHavokNative.so，没有 box3d，
+		/// 因此那里为 false —— 选中 Anvil 后端就会在 Create() 里抛 DllNotFoundException。
+		/// </summary>
+		public static bool IsAvailable => NativeBridgeVersion > 0;
 		public bool UsedIntegratedSubsteps { get; private set; }
 		public b3WorldId WorldId => m_WorldId;
 

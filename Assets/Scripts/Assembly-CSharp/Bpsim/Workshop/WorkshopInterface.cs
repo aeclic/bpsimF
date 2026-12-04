@@ -2163,13 +2163,21 @@ namespace Bpsim.Workshop
 		{
 			CloseAllModals();
 			bool sim = SimCatalog;
-			RectTransform panel = OpenModal(1220f, 960f, sim ? "Sim 工坊 · 投稿" : "BPLE 工坊 · 投稿");
+			const float modalW = 1280f;
+			const float modalH = 810f;
+			RectTransform panel = OpenModal(modalW, modalH, sim ? "Sim 工坊 · 投稿" : "BPLE 工坊 · 投稿");
 			const WorkshopPublishTarget publishTarget = WorkshopPublishTarget.Bple;
 
-			float x = 26f;
-			float top = 88f;
-			float rowH = WorkshopUi.ButtonHeight;
-			float gap = 12f;
+			const float padX = 26f;
+			const float contentTop = 78f;
+			const float footerH = 82f;
+			const float footerGap = 14f;
+			const float colGap = 24f;
+			const float leftW = 732f;
+			const float rightX = padX + leftW + colGap;
+			const float rightW = modalW - rightX - padX; // 472f
+			const float labelH = 22f;
+			const float labelGap = 4f;
 
 			// 状态变量
 			string contentType = "addon";
@@ -2180,51 +2188,124 @@ namespace Bpsim.Workshop
 			byte[] coverPng = null;
 			byte[] avatarPng = null;
 
-			// --- 类型 ---
-			Text l0 = WorkshopUi.Label(panel, "U0", WorkshopPlatform.Text("内容类型", "Content type"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			RectTransform l0r = l0.rectTransform;
-			l0r.anchorMin = new Vector2(0f, 1f); l0r.anchorMax = new Vector2(0f, 1f); l0r.pivot = new Vector2(0f, 1f);
-			l0r.anchoredPosition = new Vector2(x, -top); l0r.sizeDelta = new Vector2(200f, rowH);
+			// 左栏：表单垂直流（切换存档/Mod 时自动紧凑排布）
+			RectTransform leftCol = WorkshopUi.Rect(panel, "UploadLeftColumn");
+			leftCol.anchorMin = Vector2.zero;
+			leftCol.anchorMax = Vector2.one;
+			leftCol.offsetMin = new Vector2(padX, footerH + footerGap);
+			leftCol.offsetMax = new Vector2(-(modalW - padX - leftW), -contentTop);
+			VerticalLayoutGroup leftLayout = leftCol.gameObject.AddComponent<VerticalLayoutGroup>();
+			leftLayout.spacing = 10f;
+			leftLayout.childControlWidth = true;
+			leftLayout.childControlHeight = true;
+			leftLayout.childForceExpandWidth = true;
+			leftLayout.childForceExpandHeight = false;
 
-			GameObject typeAddon = WorkshopUi.Button(panel, "UTypeAddon", sim ? WorkshopPlatform.Text("提交 Mod", "Submit mod")
+			RectTransform MakeSection(string name, float height)
+			{
+				RectTransform sec = WorkshopUi.Rect(leftCol, name);
+				LayoutElement le = sec.gameObject.AddComponent<LayoutElement>();
+				le.minHeight = height;
+				le.preferredHeight = height;
+				return sec;
+			}
+
+			// --- 1) 内容类型 ---
+			const float typeCtrlH = 44f;
+			RectTransform typeSec = MakeSection("UTypeSection", labelH + labelGap + typeCtrlH);
+			Text l0 = WorkshopUi.Label(typeSec, "U0", WorkshopPlatform.Text("内容类型", "Content type"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l0.rectTransform, 0f, 0f, leftW, labelH);
+
+			GameObject typeAddon = WorkshopUi.Button(typeSec, "UTypeAddon", sim ? WorkshopPlatform.Text("提交 Mod", "Submit mod")
 				: WorkshopPlatform.Text("插件包", "Addon"), WorkshopUi.Primary, null);
-			GameObject typeSave = WorkshopUi.Button(panel, "UTypeSave", WorkshopPlatform.Text("存档", "Save"), WorkshopUi.Neutral, null);
-			GameObject typeOther = WorkshopUi.Button(panel, "UTypeOther", WorkshopPlatform.Text("其他", "Other"), WorkshopUi.Neutral, null);
-			PlaceAt(typeAddon, 0.195f, 0.310f, top, rowH);
-			PlaceAt(typeSave, 0.320f, 0.435f, top, rowH);
-			PlaceAt(typeOther, 0.445f, 0.560f, top, rowH);
-			top += rowH + gap;
+			GameObject typeSave = WorkshopUi.Button(typeSec, "UTypeSave", WorkshopPlatform.Text("存档", "Save"), WorkshopUi.Neutral, null);
+			GameObject typeOther = WorkshopUi.Button(typeSec, "UTypeOther", WorkshopPlatform.Text("其他", "Other"), WorkshopUi.Neutral, null);
+			float typeBtnW = (leftW - 16f) / 3f;
+			float typeCtrlY = labelH + labelGap;
+			PlacePx((RectTransform)typeAddon.transform, 0f, typeCtrlY, typeBtnW, typeCtrlH);
+			PlacePx((RectTransform)typeSave.transform, typeBtnW + 8f, typeCtrlY, typeBtnW, typeCtrlH);
+			PlacePx((RectTransform)typeOther.transform, (typeBtnW + 8f) * 2f, typeCtrlY, typeBtnW, typeCtrlH);
 
-			// --- 版本（仅存档） ---
-			Text lv = WorkshopUi.Label(panel, "UV", WorkshopPlatform.Text("存档版本", "Save version"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			RectTransform lvr = lv.rectTransform;
-			lvr.anchorMin = new Vector2(0f, 1f); lvr.anchorMax = new Vector2(0f, 1f); lvr.pivot = new Vector2(0f, 1f);
-			lvr.anchoredPosition = new Vector2(x, -top); lvr.sizeDelta = new Vector2(200f, rowH);
+			// --- 2) 选择内容 ---
+			const float pickBoxH = 86f;
+			RectTransform pickSec = MakeSection("UPickSection", labelH + labelGap + pickBoxH);
+			Text l1 = WorkshopUi.Label(pickSec, "U1", WorkshopPlatform.Text("选择内容", "Pick content"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l1.rectTransform, 0f, 0f, leftW, labelH);
+
+			Image pickBox = WorkshopUi.PanelImage(pickSec, "UPickBox", new Color(0f, 0f, 0f, 0.20f), 0);
+			PlacePx(pickBox.rectTransform, 0f, labelH + labelGap, leftW, pickBoxH);
+
+			RectTransform pickBtnRow = WorkshopUi.Rect(pickBox.transform, "UPickButtons");
+			PlacePx(pickBtnRow, 10f, 8f, leftW - 20f, 42f);
+			HorizontalLayoutGroup pickRowLayout = pickBtnRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+			pickRowLayout.spacing = 8f;
+			pickRowLayout.childAlignment = TextAnchor.MiddleLeft;
+			pickRowLayout.childControlWidth = true;
+			pickRowLayout.childControlHeight = true;
+			pickRowLayout.childForceExpandWidth = false;
+			pickRowLayout.childForceExpandHeight = false;
+
+			GameObject pick = WorkshopUi.Button(pickBtnRow, "UPick", sim ? WorkshopPlatform.Text("选 ZIP", "ZIP")
+				: WorkshopPlatform.Text("浏览…", "Browse…"), WorkshopUi.Neutral, null);
+			Bpsim.Mods.ModUiKit.Size(pick, 42f, 150f);
+			GameObject pickPathBtn = WorkshopUi.Button(pickBtnRow, "UPickPath", sim ? WorkshopPlatform.Text("管理器", "Installed")
+				: WorkshopPlatform.Text("输入路径…", "Enter path…"), WorkshopUi.Neutral, null);
+			Bpsim.Mods.ModUiKit.Size(pickPathBtn, 42f, 160f);
+			// 直接选用"我现在正在编辑的这个存档"：点了会先把当前载具**存盘**再选中该文件
+			// （不用去长长的存档列表里翻找；存盘保证上传的就是他现在看到的东西）。
+			GameObject pickCurrentBtn = WorkshopUi.Button(pickBtnRow, "UPickCurrent", WorkshopPlatform.Text("当前存档", "Current save"), WorkshopUi.Success, null);
+			Bpsim.Mods.ModUiKit.Size(pickCurrentBtn, 42f, 160f);
+
+			Text picked = WorkshopUi.Label(pickBox.transform, "UPicked", WorkshopPlatform.Text("未选择", "none"), 17f, TextAnchor.MiddleLeft, new Color(0.8f, 0.9f, 1f, 1f));
+			WorkshopUi.Fit(picked, 12, 17);
+			PlacePx(picked.rectTransform, 10f, 56f, leftW - 20f, 22f);
+
+			// --- 3) 名称 + 版本号（同行双列） ---
+			const float inputCtrlH = 46f;
+			RectTransform nameVerSec = MakeSection("UNameVersionSection", labelH + labelGap + inputCtrlH);
+			const float verGap = 14f;
+			const float verW = 200f;
+			float nameW = leftW - verW - verGap;
+
+			Text l2 = WorkshopUi.Label(nameVerSec, "U2", WorkshopPlatform.Text("名称", "Name"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l2.rectTransform, 0f, 0f, nameW, labelH);
+			InputField nameInput = WorkshopUi.Input(nameVerSec, "UName", WorkshopPlatform.Text("例如：我的零件包", "e.g. My Parts Pack"), false);
+			PlacePx((RectTransform)nameInput.transform, 0f, labelH + labelGap, nameW, inputCtrlH);
+
+			Text l3 = WorkshopUi.Label(nameVerSec, "U3", WorkshopPlatform.Text("版本", "Version"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l3.rectTransform, nameW + verGap, 0f, verW, labelH);
+			InputField versionInput = WorkshopUi.Input(nameVerSec, "UVersion", "1.0.0", false);
+			versionInput.text = "1.0.0";
+			PlacePx((RectTransform)versionInput.transform, nameW + verGap, labelH + labelGap, verW, inputCtrlH);
+
+			// --- 4) 存档版本（仅存档时显示） ---
+			const float chipH = 42f;
+			RectTransform saveVerSec = MakeSection("USaveVersionSection", labelH + labelGap + chipH);
+			Text lv = WorkshopUi.Label(saveVerSec, "UV", WorkshopPlatform.Text("存档版本", "Save version"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(lv.rectTransform, 0f, 0f, leftW, labelH);
 			string[] versionNames = { WorkshopPlatform.Text("原版", "Original"), "O", "A", "B", "BPSim", "C" };
 			GameObject[] versionBtns = new GameObject[versionNames.Length];
+			float verBtnW = (leftW - 8f * (versionBtns.Length - 1)) / versionBtns.Length;
 			for (int i = 0; i < versionBtns.Length; i++)
 			{
-				int captured = i;
-				versionBtns[i] = WorkshopUi.Button(panel, "UVer" + i, versionNames[i], i == 0 ? WorkshopUi.Primary : WorkshopUi.Neutral, null);
-				float x0 = 0.19f + i * 0.095f;
-				PlaceAt(versionBtns[i], x0, x0 + 0.088f, top, rowH);
+				versionBtns[i] = WorkshopUi.Button(saveVerSec, "UVer" + i, versionNames[i], i == 0 ? WorkshopUi.Primary : WorkshopUi.Neutral, null);
+				PlacePx((RectTransform)versionBtns[i].transform, i * (verBtnW + 8f), labelH + labelGap, verBtnW, chipH);
 			}
-			top += rowH + gap;
+			saveVerSec.gameObject.SetActive(false);
 
-			// --- 适配版本（BP 变体：原版 / 星海 / RC / 塔菲）— **可多选** ---
+			// --- 5) 适配版本（BP 变体：原版 / 星海 / RC / 塔菲）— **可多选** ---
 			// 默认：插件包→新创原版；存档/其他→星海版（切换"内容类型"时会跟着回到该类型的默认值）
 			List<string> bpVersions = new List<string>();
 			bpVersions.Add(WorkshopBpVersion.DefaultFor(contentType));
-			Text lb = WorkshopUi.Label(panel, "UB", WorkshopPlatform.Text("适配版本", "BP version"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			RectTransform lbr = lb.rectTransform;
-			lbr.anchorMin = new Vector2(0f, 1f); lbr.anchorMax = new Vector2(0f, 1f); lbr.pivot = new Vector2(0f, 1f);
-			lbr.anchoredPosition = new Vector2(x, -top); lbr.sizeDelta = new Vector2(200f, rowH);
+			RectTransform bpSec = MakeSection("UBpVersionSection", labelH + labelGap + chipH);
+			Text lb = WorkshopUi.Label(bpSec, "UB", WorkshopPlatform.Text("适配版本", "BP version"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(lb.rectTransform, 0f, 0f, leftW, labelH);
 			GameObject[] bpBtns = new GameObject[WorkshopBpVersion.All.Length];
+			float bpBtnW = (leftW - 8f * (bpBtns.Length - 1)) / bpBtns.Length;
 			for (int i = 0; i < WorkshopBpVersion.All.Length; i++)
 			{
-				bpBtns[i] = WorkshopUi.Button(panel, "UBP" + i, WorkshopBpVersion.Label(WorkshopBpVersion.All[i]), WorkshopUi.Neutral, null);
-				float x0 = 0.19f + i * 0.105f;
-				PlaceAt(bpBtns[i], x0, x0 + 0.098f, top, rowH);
+				bpBtns[i] = WorkshopUi.Button(bpSec, "UBP" + i, WorkshopBpVersion.Label(WorkshopBpVersion.All[i]), WorkshopUi.Neutral, null);
+				PlacePx((RectTransform)bpBtns[i].transform, i * (bpBtnW + 8f), labelH + labelGap, bpBtnW, chipH);
 			}
 			for (int i = 0; i < bpBtns.Length; i++)
 			{
@@ -2239,49 +2320,16 @@ namespace Bpsim.Workshop
 				});
 			}
 			RepaintBpButtons(bpBtns, bpVersions);
-			top += rowH + gap;
-			Text l1 = WorkshopUi.Label(panel, "U1", WorkshopPlatform.Text("选择内容", "Pick content"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			RectTransform l1r = l1.rectTransform;
-			l1r.anchorMin = new Vector2(0f, 1f); l1r.anchorMax = new Vector2(0f, 1f); l1r.pivot = new Vector2(0f, 1f);
-			l1r.anchoredPosition = new Vector2(x, -top); l1r.sizeDelta = new Vector2(200f, rowH);
-			GameObject pick = WorkshopUi.Button(panel, "UPick", sim ? WorkshopPlatform.Text("选 ZIP", "ZIP")
-				: WorkshopPlatform.Text("浏览…", "Browse…"), WorkshopUi.Neutral, null);
-			PlaceAt(pick, 0.190f, 0.262f, top, rowH);
-			GameObject pickPathBtn = WorkshopUi.Button(panel, "UPickPath", sim ? WorkshopPlatform.Text("管理器", "Installed")
-				: WorkshopPlatform.Text("输入路径…", "Enter path…"), WorkshopUi.Neutral, null);
-			PlaceAt(pickPathBtn, 0.268f, 0.365f, top, rowH);
-			// 直接选用"我现在正在编辑的这个存档"：点了会先把当前载具**存盘**再选中该文件
-			// （不用去长长的存档列表里翻找；存盘保证上传的就是他现在看到的东西）。
-			GameObject pickCurrentBtn = WorkshopUi.Button(panel, "UPickCurrent", WorkshopPlatform.Text("当前存档", "Current save"), WorkshopUi.Success, null);
-			PlaceAt(pickCurrentBtn, 0.371f, 0.470f, top, rowH);
-			Text picked = WorkshopUi.Label(panel, "UPicked", WorkshopPlatform.Text("未选择", "none"), 18f, TextAnchor.MiddleLeft, new Color(0.8f, 0.9f, 1f, 1f));
-			RectTransform ptr = picked.rectTransform;
-			ptr.anchorMin = new Vector2(0.480f, 1f); ptr.anchorMax = new Vector2(1f, 1f); ptr.pivot = new Vector2(0.5f, 1f);
-			ptr.offsetMin = new Vector2(0f, -(top + rowH)); ptr.offsetMax = new Vector2(-x, -top);
-			top += rowH + gap;
 
-			// --- 名称 ---
-			Text l2 = WorkshopUi.Label(panel, "U2", WorkshopPlatform.Text("名称", "Name"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			PlaceLabel(l2, x, top, rowH);
-			InputField nameInput = WorkshopUi.Input(panel, "UName", WorkshopPlatform.Text("例如：我的零件包", "e.g. My Parts Pack"), false);
-			PlaceField(nameInput, x + 210f, 1f, x, top, rowH);
-			top += rowH + gap;
-
-			// --- 版本号 ---
-			Text l3 = WorkshopUi.Label(panel, "U3", WorkshopPlatform.Text("版本", "Version"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			PlaceLabel(l3, x, top, rowH);
-			InputField versionInput = WorkshopUi.Input(panel, "UVersion", "1.0.0", false);
-			versionInput.text = "1.0.0";
-			PlaceField(versionInput, x + 210f, 0.45f, x, top, rowH);
-			top += rowH + gap;
-
-			// --- 简介 ---
-			Text l4 = WorkshopUi.Label(panel, "U4", WorkshopPlatform.Text("简介", "Summary"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			PlaceLabel(l4, x, top, rowH);
+			// --- 6) 简介 ---
+			const float summaryH = 48f;
+			RectTransform summarySec = MakeSection("USummarySection", labelH + labelGap + summaryH);
+			Text l4 = WorkshopUi.Label(summarySec, "U4", WorkshopPlatform.Text("简介", "Summary"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l4.rectTransform, 0f, 0f, leftW, labelH);
 			// 简介 = 按钮 → 全屏编辑
 			string[] uploadSummary = new string[] { "" };
-			GameObject uploadSummaryBtn = WorkshopUi.Button(panel, "USummaryBtn", SummaryPreview(""), WorkshopUi.Neutral, null);
-			PlaceField(uploadSummaryBtn, x + 210f, 1f, x, top, rowH);
+			GameObject uploadSummaryBtn = WorkshopUi.Button(summarySec, "USummaryBtn", SummaryPreview(""), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)uploadSummaryBtn.transform, 0f, labelH + labelGap, leftW, summaryH);
 			Bind(uploadSummaryBtn, delegate
 			{
 				ShowSummaryEditor(uploadSummary[0], delegate (string txt)
@@ -2290,60 +2338,73 @@ namespace Bpsim.Workshop
 					WorkshopUi.SetButtonText(uploadSummaryBtn, SummaryPreview(txt));
 				});
 			});
-			top += rowH + gap;
 
-			// --- 开发者名 ---
-			Text l5 = WorkshopUi.Label(panel, "U5", WorkshopPlatform.Text("开发者名", "Developer"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			PlaceLabel(l5, x, top, rowH);
-			InputField authorInput = WorkshopUi.Input(panel, "UAuthor", WorkshopPlatform.Text("你的名字", "your name"), false);
+			// --- 7) 开发者名 ---
+			RectTransform authorSec = MakeSection("UAuthorSection", labelH + labelGap + inputCtrlH);
+			Text l5 = WorkshopUi.Label(authorSec, "U5", WorkshopPlatform.Text("开发者名", "Developer"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l5.rectTransform, 0f, 0f, leftW, labelH);
+			InputField authorInput = WorkshopUi.Input(authorSec, "UAuthor", WorkshopPlatform.Text("你的名字", "your name"), false);
 			authorInput.text = WorkshopProfile.Name;
-			PlaceField(authorInput, x + 210f, 0.6f, x, top, rowH);
-			top += rowH + gap;
+			PlacePx((RectTransform)authorInput.transform, 0f, labelH + labelGap, leftW, inputCtrlH);
 
-			// --- 封面 ---
-			Text l6 = WorkshopUi.Label(panel, "U6", WorkshopPlatform.Text("封面", "Cover"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			PlaceLabel(l6, x, top, rowH);
-			GameObject shotBtn = WorkshopUi.Button(panel, "UShot", WorkshopPlatform.Text("截图作封面", "Screenshot"), WorkshopUi.Neutral, null);
-			PlaceAt(shotBtn, x + 210f, 0.36f, top, rowH);
-			GameObject coverFileBtn = WorkshopUi.Button(panel, "UCoverFile", WorkshopPlatform.Text("浏览文件…", "Browse…"), WorkshopUi.Neutral, null);
-			PlaceAt(coverFileBtn, 0.37f, 0.485f, top, rowH);
-			GameObject coverPathBtn = WorkshopUi.Button(panel, "UCoverPath", WorkshopPlatform.Text("粘贴路径…", "Paste path…"), WorkshopUi.Neutral, null);
-			PlaceAt(coverPathBtn, 0.495f, 0.62f, top, rowH);
-			Text coverInfo = WorkshopUi.Label(panel, "UCoverInfo", WorkshopPlatform.Text("未设置", "none"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			RectTransform cirt = coverInfo.rectTransform;
-			cirt.anchorMin = new Vector2(0.72f, 1f); cirt.anchorMax = new Vector2(1f, 1f); cirt.pivot = new Vector2(0.5f, 1f);
-			cirt.offsetMin = new Vector2(0f, -(top + rowH)); cirt.offsetMax = new Vector2(-x, -top);
-			WorkshopUi.Fit(coverInfo, 12, 18);
-			// 封面预览（选完立刻能看到）
-			Image coverPreview = WorkshopUi.PanelImage(panel, "UCoverPreview", new Color(1f, 1f, 1f, 0.08f), 8);
-			AddImagePlaceholder(coverPreview, "无预览", 16);
-			RectTransform cpr = coverPreview.rectTransform;
-			cpr.anchorMin = new Vector2(0.615f, 1f); cpr.anchorMax = new Vector2(0.615f, 1f); cpr.pivot = new Vector2(0f, 1f);
-			cpr.anchoredPosition = new Vector2(0f, -top); cpr.sizeDelta = new Vector2(96f, rowH);
-			top += rowH + gap;
+			// 右栏：封面 + 头像 + 状态提示（深色扁平分区）
+			Image rightPane = WorkshopUi.PanelImage(panel, "UploadRightPane", new Color(0f, 0f, 0f, 0.20f), 0);
+			RectTransform rightRt = rightPane.rectTransform;
+			rightRt.anchorMin = Vector2.zero;
+			rightRt.anchorMax = Vector2.one;
+			rightRt.offsetMin = new Vector2(rightX, footerH + footerGap);
+			rightRt.offsetMax = new Vector2(-padX, -contentTop);
 
-			// --- 头像 ---
-			Text l7 = WorkshopUi.Label(panel, "U7", WorkshopPlatform.Text("头像", "Avatar"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			PlaceLabel(l7, x, top, rowH);
-			GameObject useMyAvatar = WorkshopUi.Button(panel, "UMyAvatar", WorkshopPlatform.Text("用我的头像", "Use my avatar"), WorkshopUi.Neutral, null);
-			PlaceAt(useMyAvatar, 0.195f, 0.300f, top, rowH);
-			GameObject noAvatarBtn = WorkshopUi.Button(panel, "UNoAvatar", WorkshopPlatform.Text("不使用头像", "No avatar"), WorkshopUi.Neutral, null);
-			PlaceAt(noAvatarBtn, 0.307f, 0.412f, top, rowH);
-			GameObject avatarFileBtn = WorkshopUi.Button(panel, "UAvatarFile", WorkshopPlatform.Text("浏览文件…", "Browse…"), WorkshopUi.Neutral, null);
-			PlaceAt(avatarFileBtn, 0.419f, 0.512f, top, rowH);
-			GameObject avatarPathBtn = WorkshopUi.Button(panel, "UAvatarPath", WorkshopPlatform.Text("粘贴路径…", "Paste path…"), WorkshopUi.Neutral, null);
-			PlaceAt(avatarPathBtn, 0.519f, 0.612f, top, rowH);
-			Text avatarInfo = WorkshopUi.Label(panel, "UAvatarInfo", WorkshopPlatform.Text("未设置", "none"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-			RectTransform airt = avatarInfo.rectTransform;
-			airt.anchorMin = new Vector2(0.70f, 1f); airt.anchorMax = new Vector2(1f, 1f); airt.pivot = new Vector2(0.5f, 1f);
-			airt.offsetMin = new Vector2(0f, -(top + rowH)); airt.offsetMax = new Vector2(-x, -top);
-			WorkshopUi.Fit(avatarInfo, 12, 18);
-			// 头像预览（选完立刻能看到）
-			Image avatarPreview = WorkshopUi.PanelImage(panel, "UAvatarPreview", new Color(1f, 1f, 1f, 0.08f), 28);
-			AddImagePlaceholder(avatarPreview, "无头像", 14);
-			RectTransform apr = avatarPreview.rectTransform;
-			apr.anchorMin = new Vector2(0.622f, 1f); apr.anchorMax = new Vector2(0.622f, 1f); apr.pivot = new Vector2(0f, 1f);
-			apr.anchoredPosition = new Vector2(0f, -top); apr.sizeDelta = new Vector2(rowH, rowH);
+			const float rPad = 20f;
+			float rInnerW = rightW - rPad * 2f; // 432f
+
+			// --- 封面（16:9 大预览 + 下方三等分按钮） ---
+			Text l6 = WorkshopUi.Label(rightRt, "U6", WorkshopPlatform.Text("封面", "Cover"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l6.rectTransform, rPad, 18f, 96f, 24f);
+			Text coverInfo = WorkshopUi.Label(rightRt, "UCoverInfo", WorkshopPlatform.Text("未设置", "none"), 16f, TextAnchor.MiddleRight, WorkshopUi.TextDim);
+			WorkshopUi.Fit(coverInfo, 11, 16);
+			PlacePx(coverInfo.rectTransform, rPad + 100f, 18f, rInnerW - 100f, 24f);
+
+			const float coverH = 243f; // 432 x 243 = 16:9
+			Image coverPreview = WorkshopUi.PanelImage(rightRt, "UCoverPreview", new Color(1f, 1f, 1f, 0.08f), 0);
+			AddImagePlaceholder(coverPreview, "无预览", 20);
+			PlacePx(coverPreview.rectTransform, rPad, 48f, rInnerW, coverH);
+
+			float coverBtnW = (rInnerW - 12f) / 3f;
+			const float coverBtnY = 299f;
+			const float coverBtnH = 44f;
+			GameObject shotBtn = WorkshopUi.Button(rightRt, "UShot", WorkshopPlatform.Text("截图作封面", "Screenshot"), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)shotBtn.transform, rPad, coverBtnY, coverBtnW, coverBtnH);
+			GameObject coverFileBtn = WorkshopUi.Button(rightRt, "UCoverFile", WorkshopPlatform.Text("浏览文件…", "Browse…"), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)coverFileBtn.transform, rPad + coverBtnW + 6f, coverBtnY, coverBtnW, coverBtnH);
+			GameObject coverPathBtn = WorkshopUi.Button(rightRt, "UCoverPath", WorkshopPlatform.Text("粘贴路径…", "Paste path…"), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)coverPathBtn.transform, rPad + (coverBtnW + 6f) * 2f, coverBtnY, coverBtnW, coverBtnH);
+
+			// --- 头像（左方预览 + 右侧 2×2 按钮） ---
+			const float avatarHeaderY = 365f;
+			Text l7 = WorkshopUi.Label(rightRt, "U7", WorkshopPlatform.Text("头像", "Avatar"), 18f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+			PlacePx(l7.rectTransform, rPad, avatarHeaderY, 96f, 24f);
+			Text avatarInfo = WorkshopUi.Label(rightRt, "UAvatarInfo", WorkshopPlatform.Text("未设置", "none"), 16f, TextAnchor.MiddleRight, WorkshopUi.TextDim);
+			WorkshopUi.Fit(avatarInfo, 11, 16);
+			PlacePx(avatarInfo.rectTransform, rPad + 100f, avatarHeaderY, rInnerW - 100f, 24f);
+
+			const float avatarY = 395f;
+			const float avatarSize = 92f;
+			Image avatarPreview = WorkshopUi.PanelImage(rightRt, "UAvatarPreview", new Color(1f, 1f, 1f, 0.08f), 28);
+			AddImagePlaceholder(avatarPreview, "无头像", 16);
+			PlacePx(avatarPreview.rectTransform, rPad, avatarY, avatarSize, avatarSize);
+
+			float avBtnX = rPad + avatarSize + 12f;
+			float avBtnW = (rInnerW - avatarSize - 12f - 8f) * 0.5f;
+			const float avBtnH = 42f;
+			GameObject useMyAvatar = WorkshopUi.Button(rightRt, "UMyAvatar", WorkshopPlatform.Text("用我的头像", "Use my avatar"), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)useMyAvatar.transform, avBtnX, avatarY, avBtnW, avBtnH);
+			GameObject noAvatarBtn = WorkshopUi.Button(rightRt, "UNoAvatar", WorkshopPlatform.Text("不使用头像", "No avatar"), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)noAvatarBtn.transform, avBtnX + avBtnW + 8f, avatarY, avBtnW, avBtnH);
+			GameObject avatarFileBtn = WorkshopUi.Button(rightRt, "UAvatarFile", WorkshopPlatform.Text("浏览文件…", "Browse…"), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)avatarFileBtn.transform, avBtnX, avatarY + avBtnH + 8f, avBtnW, avBtnH);
+			GameObject avatarPathBtn = WorkshopUi.Button(rightRt, "UAvatarPath", WorkshopPlatform.Text("粘贴路径…", "Paste path…"), WorkshopUi.Neutral, null);
+			PlacePx((RectTransform)avatarPathBtn.transform, avBtnX + avBtnW + 8f, avatarY + avBtnH + 8f, avBtnW, avBtnH);
 
 			// 头像自动填充：默认直接用「我的资料」里的头像（无需手动再选）
 			if (!string.IsNullOrEmpty(WorkshopProfile.AvatarPath) && System.IO.File.Exists(WorkshopProfile.AvatarPath))
@@ -2354,14 +2415,22 @@ namespace Bpsim.Workshop
 					: WorkshopPlatform.Text("未设置", "none");
 				ShowPreview(avatarPreview, avatarPng);
 			}
-			top += rowH + gap;
 
-			Text msg = WorkshopUi.Label(panel, "UMsg", "", 18f, TextAnchor.UpperLeft, new Color(1f, 0.82f, 0.5f, 1f));
-			RectTransform mr = msg.rectTransform;
-			mr.anchorMin = new Vector2(0f, 0f); mr.anchorMax = new Vector2(1f, 0f); mr.pivot = new Vector2(0.5f, 0f);
-			mr.offsetMin = new Vector2(26f, 96f); mr.offsetMax = new Vector2(-26f, 168f);
+			// --- 状态提示（右栏底部） ---
+			Text msg = WorkshopUi.Label(rightRt, "UMsg", "", 17f, TextAnchor.UpperLeft, new Color(1f, 0.82f, 0.5f, 1f));
 			msg.horizontalOverflow = HorizontalWrapMode.Wrap;
+			msg.verticalOverflow = VerticalWrapMode.Truncate;
+			PlacePx(msg.rectTransform, rPad, 507f, rInnerW, 112f);
 			msg.text = WorkshopPlatform.Text("发布后作品会出现在工坊列表。", "Published items appear in the workshop catalog.");
+
+			// 底部操作条
+			Image footerBar = WorkshopUi.PanelImage(panel, "UploadFooter", new Color(0f, 0f, 0f, 0.24f), 0);
+			RectTransform footerRt = footerBar.rectTransform;
+			footerRt.anchorMin = Vector2.zero;
+			footerRt.anchorMax = new Vector2(1f, 0f);
+			footerRt.pivot = new Vector2(0.5f, 0f);
+			footerRt.offsetMin = Vector2.zero;
+			footerRt.offsetMax = new Vector2(0f, footerH);
 
 			// ===== 交互 =====
 
@@ -2374,11 +2443,17 @@ namespace Bpsim.Workshop
 				picked.text = WorkshopPlatform.Text("未选择", "none");
 			}
 
+			void SyncSaveVersionVisibility()
+			{
+				saveVerSec.gameObject.SetActive(contentType == "save");
+			}
+
 			Bind(typeAddon, delegate
 			{
 				contentType = "addon";
 				SetButtonColor(typeAddon, WorkshopUi.Primary); SetButtonColor(typeSave, WorkshopUi.Neutral); SetButtonColor(typeOther, WorkshopUi.Neutral);
 				ClearSelectedContent();
+				SyncSaveVersionVisibility();
 				if (sim) { pickPathBtn.SetActive(true); pick.GetComponentInChildren<Text>().text = "选 ZIP"; }
 				// 切换内容类型时，适配版本回到该类型的默认值（插件包→原版；存档/其他→星海版）
 				bpVersions.Clear();
@@ -2390,6 +2465,7 @@ namespace Bpsim.Workshop
 				contentType = "save";
 				SetButtonColor(typeSave, WorkshopUi.Primary); SetButtonColor(typeAddon, WorkshopUi.Neutral); SetButtonColor(typeOther, WorkshopUi.Neutral);
 				ClearSelectedContent();
+				SyncSaveVersionVisibility();
 				if (sim) { pickPathBtn.SetActive(false); pick.GetComponentInChildren<Text>().text = "浏览…"; }
 				bpVersions.Clear();
 				bpVersions.Add(WorkshopBpVersion.DefaultFor(contentType));
@@ -2400,6 +2476,7 @@ namespace Bpsim.Workshop
 				contentType = "other";
 				SetButtonColor(typeOther, WorkshopUi.Primary); SetButtonColor(typeAddon, WorkshopUi.Neutral); SetButtonColor(typeSave, WorkshopUi.Neutral);
 				ClearSelectedContent();
+				SyncSaveVersionVisibility();
 				if (sim) { pickPathBtn.SetActive(false); pick.GetComponentInChildren<Text>().text = "选 ZIP"; }
 				bpVersions.Clear();
 				bpVersions.Add(WorkshopBpVersion.DefaultFor(contentType));
@@ -2504,6 +2581,7 @@ namespace Bpsim.Workshop
 				// 自动切到「存档」类型 + 当前版本（否则会被当成插件包/其他打包）
 				contentType = "save";
 				selectedMod = null;
+				SyncSaveVersionVisibility();
 				if (sim) { pickPathBtn.SetActive(false); pick.GetComponentInChildren<Text>().text = "浏览…"; }
 				SetButtonColor(typeAddon, WorkshopUi.Neutral);
 				SetButtonColor(typeSave, WorkshopUi.Primary);
@@ -2594,7 +2672,9 @@ namespace Bpsim.Workshop
 				ShowPreview(avatarPreview, avatarPng);
 				avatarInfo.text = avatarPng != null ? WorkshopPlatform.Text("已用我的头像", "using my avatar") : WorkshopPlatform.Text("载入失败", "failed");
 			});
-			GameObject goBtn = WorkshopUi.Button(panel, "UGo", WorkshopPlatform.Text("发布到工坊", "Publish"), WorkshopUi.Primary, delegate
+			const float footerBtnH = 52f;
+			const float footerBtnY = (footerH - footerBtnH) * 0.5f;
+			GameObject goBtn = WorkshopUi.Button(footerRt, "UGo", WorkshopPlatform.Text("发布到工坊", "Publish"), WorkshopUi.Primary, delegate
 			{
 				if (m_busy) return;
 				if (sim && (!WorkshopToken.HasToken(WorkshopPublishTarget.SimGitHub) || !WorkshopToken.HasToken(WorkshopPublishTarget.Bpsim)))
@@ -2704,17 +2784,19 @@ namespace Bpsim.Workshop
 			});
 			RectTransform gr = (RectTransform)goBtn.transform;
 			gr.anchorMin = new Vector2(1f, 0f); gr.anchorMax = new Vector2(1f, 0f); gr.pivot = new Vector2(1f, 0f);
-			gr.anchoredPosition = new Vector2(-26f, 22f); gr.sizeDelta = new Vector2(260f, WorkshopUi.ButtonHeight);
+			gr.anchoredPosition = new Vector2(-padX, footerBtnY); gr.sizeDelta = new Vector2(240f, footerBtnH);
 
 			if (sim)
 			{
-				Text destinations = WorkshopUi.Label(panel, "UDestinations",
-					WorkshopPlatform.Text("发布至 GitHub 和 Gitee", "Publishes to GitHub and Gitee"), 20f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
-				PlaceBottom(destinations.gameObject, 26f, 465f, 22f);
+				Text destinations = WorkshopUi.Label(footerRt, "UDestinations",
+					WorkshopPlatform.Text("发布至 GitHub 和 Gitee", "Publishes to GitHub and Gitee"), 19f, TextAnchor.MiddleLeft, WorkshopUi.TextDim);
+				RectTransform drt = destinations.rectTransform;
+				drt.anchorMin = Vector2.zero; drt.anchorMax = Vector2.zero; drt.pivot = Vector2.zero;
+				drt.anchoredPosition = new Vector2(padX, footerBtnY); drt.sizeDelta = new Vector2(465f, footerBtnH);
 			}
 			else
 			{
-				GameObject tokenBtn = WorkshopUi.Button(panel, "UToken", WorkshopPlatform.Text("发布令牌", "Publish token"), WorkshopUi.Neutral, delegate
+				GameObject tokenBtn = WorkshopUi.Button(footerRt, "UToken", WorkshopPlatform.Text("发布令牌", "Publish token"), WorkshopUi.Neutral, delegate
 				{
 					if (m_busy) return;
 					ShowPathInput(WorkshopPlatform.Text("BPLE 工坊发布令牌", "BPLE Workshop publish token"), token =>
@@ -2731,13 +2813,15 @@ namespace Bpsim.Workshop
 						}
 					}, defaultText: WorkshopToken.GiteeAccessToken(publishTarget), secret: true);
 				});
-				PlaceBottom(tokenBtn, 26f, 210f, 22f);
+				RectTransform trt = (RectTransform)tokenBtn.transform;
+				trt.anchorMin = Vector2.zero; trt.anchorMax = Vector2.zero; trt.pivot = Vector2.zero;
+				trt.anchoredPosition = new Vector2(padX, footerBtnY); trt.sizeDelta = new Vector2(210f, footerBtnH);
 			}
 
-			GameObject cancelBtn = WorkshopUi.Button(panel, "UCancel", WorkshopPlatform.Text("取消", "Cancel"), WorkshopUi.Neutral, CloseModal);
+			GameObject cancelBtn = WorkshopUi.Button(footerRt, "UCancel", WorkshopPlatform.Text("取消", "Cancel"), WorkshopUi.Neutral, CloseModal);
 			RectTransform cbr = (RectTransform)cancelBtn.transform;
 			cbr.anchorMin = new Vector2(1f, 0f); cbr.anchorMax = new Vector2(1f, 0f); cbr.pivot = new Vector2(1f, 0f);
-			cbr.anchoredPosition = new Vector2(-300f, 22f); cbr.sizeDelta = new Vector2(200f, WorkshopUi.ButtonHeight);
+			cbr.anchoredPosition = new Vector2(-(padX + 240f + 14f), footerBtnY); cbr.sizeDelta = new Vector2(180f, footerBtnH);
 		}
 
 		private void ShowInstalledModPicker(Action<Bpsim.Mods.ModPackage> select)
@@ -2907,6 +2991,16 @@ namespace Bpsim.Workshop
 			rt.pivot = new Vector2(0.5f, 1f);
 			rt.offsetMin = new Vector2(0f, -(top + height));
 			rt.offsetMax = new Vector2(0f, -top);
+		}
+
+		private static void PlacePx(RectTransform rt, float left, float top, float width, float height)
+		{
+			if (rt == null) return;
+			rt.anchorMin = new Vector2(0f, 1f);
+			rt.anchorMax = new Vector2(0f, 1f);
+			rt.pivot = new Vector2(0f, 1f);
+			rt.anchoredPosition = new Vector2(left, -top);
+			rt.sizeDelta = new Vector2(width, height);
 		}
 
 		private static void PlaceLabel(Text label, float x, float top, float height)

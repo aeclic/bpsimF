@@ -31,6 +31,10 @@ namespace Bpsim.Parts
 		/// <summary>取部件的自动对齐策略；未列出的部件一律 <see cref="PartAutoAlignMode.None" />。</summary>
 		public static PartAutoAlignMode GetMode(PartTypeInfo info)
 		{
+			if (Bpsim.Mods.ModPartRegistry.TryGetAutoAlignMode(info, out PartAutoAlignMode customMode))
+			{
+				return customMode;
+			}
 			switch (info.PartType)
 			{
 			case PartType.Wings:

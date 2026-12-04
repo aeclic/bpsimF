@@ -331,6 +331,100 @@ ModParts.TryAddSkinVariant(PartType.WoodenFrame, 0, 9000, "异形木框",
 
 > 这套通道是给 `bpreboot-specials` 加进来的，之前宿主只能「变体共用基部件贴图」。
 
+### 5.6 注册全新部件与运行期行为：`ModPartRegistry` / `ModParts`
+
+当需要一个**全新顶级部件类型**（而非挂靠在已有原版家族下的变体），使用 `ModPartRegistry`（或 `ModParts` 门面方法）：
+
+```csharp
+PartType myType = (PartType)100; // >= ModPartRegistry.CustomTypeBase (100)
+
+// 1. 注册顶级部件类型（名称、自动朝向、是否退出巨构合并等）
+ModParts.TryRegisterPartType(new ModPartTypeSpec(myType, "活塞")
+{
+    Owner = "my-mod",
+    AutoAlignMode = PartAutoAlignMode.ToNeighbor,
+    RequiresIndependentBody = true,
+}, out string error);
+
+// 2. 构造模板并注册具体变体（质量、连接方向、ECS 预制体钩子、运行期行为工厂）
+GameObject template = ModParts.CreateBlankPartTemplate(myType, 0, "Piston_0");
+ModParts.TryRegisterPart(new ModPartSpec(new PartTypeInfo(myType, 0), "活塞(1格)", template)
+{
+    Owner = "my-mod",
+    ExtensionData = new PartExtensionData(
+        mass: 0.7f, enginePower: 0f, powerConsumption: 0f,
+        isConnectionSource: true, hasCustomConnection: false,
+        connectionDirection: BitDirection.Up | BitDirection.Down | BitDirection.Left,
+        connectionStrength: 1200f),
+    IconSpriteKey = "Part_100_0_Rendered",
+    ConfigureEntityPrefab = (em, prefab, info) => { /* 给子实体加 ModPartChildTag 等 */ },
+    CreateBehavior = () => new MyPistonBehavior(),
+}, out error);
+```
+
+关键约束：
+- **自定义类型 ID** 从 `ModPartRegistry.CustomTypeBase`（`100`）起，避开原版 `PartType.Max` 区间；`PartCollection`、`PartEntitySpawner`、`PartSelector`、`PartTypeExtensions` 与存档 JSON 均已自动支持自定义 `PartType`。
+- **外部 DLL 不能声明新的 ECS `IComponentData`**：Unity Entities 1.0 在宿主编译期烘焙 `TypeManager`。宿主为此预置了通用组件 `ModPartChildTag { public int Tag; }`（标记子渲染实体）和 `ModPartCustomData { int Int0, Int1; float4 Float0, Float1; }` 供 Mod 复用。
+- **运行期行为**：继承 `PartBehavior` 并在 `ModPartSpec.CreateBehavior` 返回实例；`ModPartSimulationSystem` 每物理步派发 `OnPhysicsStep(float deltaTime)`，按钮事件派发到 `OnTriggerButton(int buttonIndex)` / `OnSliderChanged(int buttonIndex, float value)`。
+- **卸载**：在 `OnUnload` 调用 `ModParts.UnregisterOwner("my-mod")`，自动从 `PartCollection`、`PartEntitySpawner`、`PartExtensionMap`、`PartSelector` 移除并销毁运行时模板。
+
+### 5.7 注册自定义部件按钮：`ModPartButtons`
+
+HUD 触发按钮与滑杆按钮支持静态规则和动态提供者两种注册方式：
+
+```csharp
+// 1. 注册按钮图标（可填 SpriteManager 键，也可直接传 Texture2D）
+ModPartButtons.RegisterButtonSprite(myType, 0, "my/ButtonIcon", owner: "my-mod");
+ModPartButtons.RegisterButtonSprite(myType, 1, "my/ButtonIcon", owner: "my-mod");
+
+// 2. 注册触发按钮（所有变体共享，按连通块与朝向分组，HUD 图标自动随朝向旋转）
+ModPartButtons.RegisterTriggerButton(new ModTriggerButtonSpec
+{
+    TargetType = myType,
+    TargetIndex = -1,
+    ButtonIndex = 0,
+    GroupPartIndex = 0,
+    GroupByComponent = true,
+    GroupByRotation = true,
+    Consistent = false,
+    SpriteKey = "my/ButtonIcon",
+    OwnerId = "my-mod",
+});
+
+// 3. 注册滑杆按钮（仅变体 #4 显示，范围 0.1~8.0，同样支持按朝向分键）
+ModPartButtons.RegisterSliderButton(new ModSliderButtonSpec
+{
+    TargetType = myType,
+    TargetIndex = 4,
+    ButtonIndex = 1,
+    GroupPartIndex = 0,
+    GroupByComponent = true,
+    GroupByRotation = true,
+    SpriteKey = "my/ButtonIcon",
+    GetRange = (aspect, em) => new PartSliderButton.Range(1f, 1f, 0.1f, 8f, 0.1f, 0.01f),
+    OwnerId = "my-mod",
+});
+```
+
+- 若触发/滑杆按钮还需自定义逻辑，也可在 `ModTriggerButtonSpec.OnTrigger` / `ModSliderButtonSpec.OnChanged` 直接挂回调，或实现 `IModPartButtonProvider` 动态生成按钮列表。
+- 卸载时调用 `ModPartButtons.UnregisterOwner("my-mod")`。
+
+### 5.8 高性能 Unity 音频接口：`ModAudio`
+
+`Bpsim.Mods.ModAudio` 提供面向 Mod 与宿主部件的高性能池化音频服务（内置 `BplePartAudio` 也已迁移至此）：
+
+- **零 GC 热路径 + 声道池**：预热 8 个、最多 28 个（可调 4..64）`AudioSource` 池化复用，支持优先级抢占（voice stealing）与非协程 `LateUpdate` 平滑淡出（`FadeOutSeconds`）。
+- **多种音频加载方式**：
+  - `ModAudio.TryLoadWavFromFile(clipId, filePath, owner, out error)`：纯 C# 同步解码 RIFF/WAVE（8/16/24/32-bit PCM 及 32-bit float），开箱即用无需协程；
+  - `ModAudio.LoadClipAsync(clipId, filePath, audioType, owner, onDone)`：基于 `UnityWebRequestMultimedia` 异步加载 OGG/MP3/WAV；
+  - `ModAudio.TryRegisterPcmClip(clipId, samples, channels, frequency, owner, out error)`：直接注册程序合成 PCM；
+  - `ModAudio.PreloadResource(resourcePath)`：缓存 `Resources` 音频。
+- **高频防爆音节流**：`ModAudioPlayOptions.CooldownSeconds`（同音频最小间隔）与 `MaxConcurrent`（同音频最大并发复音），防止多部件同帧触发爆音或耗尽声道。
+- **2D/3D 播放与持续循环句柄**：
+  - `ModAudio.Play(clipId, volume, pitch, bus)` / `ModAudio.PlayAt(clipId, position, ...)`；
+  - `ModAudioHandle h = ModAudio.StartLoop(...)` 配合 `ModAudio.UpdateHandle(h, pos, volume, pitch)` 实时更新位置/音量/音调，`ModAudio.Stop(h, fadeOutSeconds)` 平滑淡出释放；
+  - 支持总线音量/静音（`ModAudioBus.Master / Sfx / Engine / Ui / Ambience`）与 `FollowTimeScale` 慢放音调同步。
+- **卸载清理**：`ModAudio.UnloadOwner("my-mod")` 一键停止该 Mod 所有在播声音并销毁对应 `AudioClip`。
 
 ---
 
@@ -463,4 +557,28 @@ bpreboot-specials/
 「原版各家族索引数一个没变」「17 件都能真的放到场上」。
 `method=DumpSkins` 打印每件变体每个子精灵的键名，用来核对皮肤落在哪个节点；
 `method=ShowAll` + `method=Capture` 把 17 件摆成网格并截图到 `Logs/bpsim-bprebootspecials.png`。
+
+## 12. 外置范例 Mod：围攻风格活塞（`Mods/BesiegePiston`）
+
+`Mods/BesiegePiston/` 是一个完整演示「全新部件注册 + 自定义按钮 + 高性能音频」三套 API 的外置 Mod：
+
+```
+Mods/BesiegePiston/
+  Mod.xml
+  BesiegePiston.dll              # 预编译外置 DLL（通过 ModAssemblyScanner）
+  Code/BesiegePistonMod.cs       # 入口 + 活塞注册 + 棱柱伺服物理行为
+  Atlas/piston_atlas.png         # 基于机械门贴图二次加工的 512x512 图集（底座/活塞头/推杆/按钮/5 变体图标）
+  Atlas/piston_skins.txt         # 皮肤精灵表
+  Atlas/piston_icons.txt         # 图标精灵表
+  Audio/piston_extend.wav        # 伸出音效（经 ModAudio 同步解码并缓存）
+  Audio/piston_retract.wav       # 收回音效
+  Audio/piston_stop.wav          # 到位机械锁止音效
+  Tools/generate_assets.py       # 贴图与 WAV 音效生成脚本
+  README.md
+```
+
+- **部件规格**：注册 `PartType(100)`（「活塞」），含 5 个变体（伸长距离 1 / 2 / 4 / 8 格 + `#4` 可调 0.1~8.0 格），未伸长时精确 `1×1`；后端底座支持上/下/左三向焊接，前端活塞头为独立动态刚体并经临界阻尼棱柱关节沿局部 `+X` 推拉，顶端自动焊接前向邻格部件并带动其一起推出与拉回。
+- **菜单构建与安装**：Unity 编辑器菜单 `Tools/BPSim/Mods/Build BesiegePiston Mod DLL`、`Build BesiegePiston Mod Package (.zip)`、`Install BesiegePiston Mod Locally`（`Assets/Editor/BesiegePistonModBuild.cs`）。
+- **自动化验收**：`Bpsim.QA.ModPistonAndGateQA`（批处理入口 `Bpsim.EditorTools.BesiegePistonModBuild.RunBatchQa`），覆盖机械门 BPLE 基准修复、`ModAudio` 声道池/WAV/节流/循环/总线/卸载、外置 Mod 扫描加载、5 变体/按钮/存档往返、以及 **UnityPhysics + HavokPhysics** 双引擎水平/可调/垂直推拉物理测试，共 50 项检查。
+
 

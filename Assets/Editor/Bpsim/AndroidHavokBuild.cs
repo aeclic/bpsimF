@@ -53,12 +53,22 @@ namespace Bpsim.EditorTools
 
             using var stream = File.OpenRead(output);
             using var apk = new ZipArchive(stream, ZipArchiveMode.Read);
-            const string armv7 = "lib/armeabi-v7a/";
             if (apk.Entries.Any(entry => entry.FullName.StartsWith("lib/", StringComparison.Ordinal) &&
-                entry.Name.Equals(LibraryName, StringComparison.OrdinalIgnoreCase) && entry.Name != LibraryName) ||
-                (apk.GetEntry(armv7 + "libunity.so") != null && apk.GetEntry(armv7 + LibraryName) == null))
-                throw new BuildFailedException($"{output} is missing {LibraryName} or contains it with incorrect casing.");
+                entry.Name.Equals(LibraryName, StringComparison.OrdinalIgnoreCase) && entry.Name != LibraryName))
+                throw new BuildFailedException($"{output} contains {LibraryName} with incorrect casing.");
+
+            AndroidArchitecture architectures = PlayerSettings.Android.targetArchitectures;
+            var missing = new List<string>();
+            if ((architectures & AndroidArchitecture.ARMv7) != 0 && HasUnityWithoutLibrary(apk, "lib/armeabi-v7a/"))
+                missing.Add("lib/armeabi-v7a/");
+            if ((architectures & AndroidArchitecture.ARM64) != 0 && HasUnityWithoutLibrary(apk, "lib/arm64-v8a/"))
+                missing.Add("lib/arm64-v8a/");
+            if (missing.Count > 0)
+                throw new BuildFailedException($"{output} is missing {LibraryName} in {string.Join(", ", missing)}.");
         }
+
+        static bool HasUnityWithoutLibrary(ZipArchive apk, string abiPrefix) =>
+            apk.GetEntry(abiPrefix + "libunity.so") != null && apk.GetEntry(abiPrefix + LibraryName) == null;
 
         private static bool HasWrongCase(string path) => Path.GetFileName(path) != LibraryName;
 

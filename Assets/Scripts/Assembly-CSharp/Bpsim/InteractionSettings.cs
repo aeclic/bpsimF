@@ -4,6 +4,8 @@ namespace Bpsim
 	{
 		private bool m_quickBuild;
 
+		private bool m_continuousPlacement = true;
+
 		private bool m_middleButtonPan;
 
 		private float m_levelGridSize = 1f;
@@ -17,6 +19,18 @@ namespace Bpsim
 			set
 			{
 				SetProperty(ref m_quickBuild, value, "QuickBuild");
+			}
+		}
+
+		public bool ContinuousPlacement
+		{
+			get
+			{
+				return m_continuousPlacement;
+			}
+			set
+			{
+				SetProperty(ref m_continuousPlacement, value, "ContinuousPlacement");
 			}
 		}
 
@@ -35,6 +49,7 @@ namespace Bpsim
 		public InteractionSettings()
 		{
 			QuickBuild = true;
+			ContinuousPlacement = true;
 			MiddleButtonPan = true;
 		}
 
@@ -52,6 +67,7 @@ namespace Bpsim
 			if (settings != null)
 			{
 				QuickBuild = settings.QuickBuild;
+				ContinuousPlacement = settings.ContinuousPlacement;
 				MiddleButtonPan = settings.MiddleButtonPan;
 				LevelGridSize = settings.LevelGridSize;
 			}

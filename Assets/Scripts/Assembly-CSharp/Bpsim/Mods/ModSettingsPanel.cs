@@ -512,7 +512,37 @@ namespace Bpsim.Mods
 					ModUiKit.TextDim);
 			}
 
-			// 4) 只读信息。
+			// 4) 只读信息（含前置 Mod 依赖与反向依赖状态）。
+			ModManager mgrForDeps = ModManager.Instance;
+			if (pkg.Manifest != null && pkg.Manifest.HasDependencies && mgrForDeps != null)
+			{
+				List<ModDependencyReport> reports = ModDependencyResolver.Evaluate(pkg, mgrForDeps.Packages, requireLoaded: true);
+				List<string> depLines = new List<string>();
+				for (int i = 0; i < reports.Count; i++)
+				{
+					ModDependencyReport r = reports[i];
+					string badge = r.State == ModDependencyState.Satisfied ? "✓ "
+						: (r.State == ModDependencyState.Disabled ? "○ " : "✕ ");
+					string minVer = string.IsNullOrEmpty(r.Spec?.minVersion) ? "" : " (≥v" + r.Spec.minVersion + ")";
+					depLines.Add(badge + r.DisplayTarget + minVer
+						+ (r.Spec != null && r.Spec.optional ? " [可选]" : "")
+						+ (r.State == ModDependencyState.Satisfied ? "" : " — " + r.Message));
+				}
+				if (depLines.Count > 0)
+				{
+					AddInfoRow("前置 Mod", string.Join("\n", depLines.ToArray()));
+				}
+			}
+			if (mgrForDeps != null)
+			{
+				List<ModPackage> dependents = ModDependencyResolver.CollectHardDependents(pkg, mgrForDeps.Packages);
+				if (dependents.Count > 0)
+				{
+					List<string> names = new List<string>();
+					for (int i = 0; i < dependents.Count; i++) names.Add(dependents[i].DisplayName);
+					AddInfoRow("被依赖于", string.Join("、", names.ToArray()));
+				}
+			}
 			AddInfoRow("来源", SourceText(pkg.Source));
 			AddInfoRow("目录", ModPaths.ToDisplay(pkg.Directory));
 			if (pkg.Guid != Guid.Empty)

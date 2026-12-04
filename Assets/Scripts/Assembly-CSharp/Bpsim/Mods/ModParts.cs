@@ -19,8 +19,48 @@ namespace Bpsim.Mods
 	/// </remarks>
 	public static class ModParts
 	{
-		/// <summary>Mod 部件的索引起点。</summary>
+		/// <summary>Mod 部件变体的索引起点。</summary>
 		public const int CustomIndexBase = 9000;
+
+		/// <summary>Mod 自定义顶级部件类型（<see cref="PartType"/>）的编号起点。</summary>
+		public const int CustomTypeBase = ModPartRegistry.CustomTypeBase;
+
+		/// <summary>注册一个全新的顶级部件类型（在建造列表拥有独立行）。</summary>
+		public static bool TryRegisterPartType(ModPartTypeSpec spec, out PartType partType, out string error)
+		{
+			return ModPartRegistry.TryRegisterPartType(spec, out partType, out error);
+		}
+
+		/// <summary>注册一个自定义部件（支持新顶级类型的 0..N 变体、自定义模板、ECS 预制体回调与运行时行为）。</summary>
+		public static bool TryRegisterPart(ModPartSpec spec, out string error)
+		{
+			return ModPartRegistry.TryRegisterPart(spec, out error);
+		}
+
+		/// <summary>注销单个自定义部件。</summary>
+		public static bool UnregisterPart(PartTypeInfo info)
+		{
+			return ModPartRegistry.UnregisterPart(info);
+		}
+
+		/// <summary>注销整个自定义顶级部件类型及其全部变体与按钮。</summary>
+		public static bool UnregisterPartType(PartType partType)
+		{
+			return ModPartRegistry.UnregisterPartType(partType);
+		}
+
+		/// <summary>按 Mod 标识一键清理该 Mod 注册的全部部件、部件类型、按钮与音频资源。</summary>
+		public static int UnregisterOwner(string ownerId)
+		{
+			return ModPartRegistry.UnregisterOwner(ownerId);
+		}
+
+		/// <summary>创建干净的 1×1 空白部件模板（带 BoxCollider/Quad/MaterialSprite/ManagedPart）。</summary>
+		public static ManagedPart CreateBlankTemplate(PartTypeInfo info, string displayName)
+		{
+			PartFactory factory = GetFactory(out _);
+			return ModPartRegistry.CreateBlankPartTemplate(info, displayName, factory != null ? factory.RuntimePartListRoot : null);
+		}
 
 		/// <summary>
 		/// 注册一个部件变体。

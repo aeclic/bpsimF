@@ -2,17 +2,21 @@ namespace Bpsim
 {
 	public class ButtonSettings : SettingsBase
 	{
-		private float m_buttonScale;
+		private float m_buttonScale = 1f;
 
-		private float m_scrollViewHeightScale;
+		private float m_scrollViewHeightScale = 1f;
 
 		private int m_layoutMode;
 
 		private bool m_highPartTypePriority;
 
-		private int m_maxSeparationCount;
+		private int m_maxSeparationCount = 64;
 
 		private bool m_displayButtonIndex;
+
+		private bool m_buttonIndexQwerty;
+
+		private bool m_switchColorSeparate = true;
 
 		public float ButtonScale
 		{
@@ -22,7 +26,7 @@ namespace Bpsim
 			}
 			set
 			{
-				if (float.IsFinite(value))
+				if (float.IsFinite(value) && value >= 0.2f && value <= 4f)
 				{
 					SetProperty(ref m_buttonScale, value, "ButtonScale");
 				}
@@ -37,7 +41,7 @@ namespace Bpsim
 			}
 			set
 			{
-				if (float.IsFinite(value))
+				if (float.IsFinite(value) && value >= 0.2f && value <= 4f)
 				{
 					SetProperty(ref m_scrollViewHeightScale, value, "ScrollViewHeightScale");
 				}
@@ -98,14 +102,40 @@ namespace Bpsim
 			}
 		}
 
+		public bool ButtonIndexQwerty
+		{
+			get
+			{
+				return m_buttonIndexQwerty;
+			}
+			set
+			{
+				SetProperty(ref m_buttonIndexQwerty, value, "ButtonIndexQwerty");
+			}
+		}
+
+		public bool SwitchColorSeparate
+		{
+			get
+			{
+				return m_switchColorSeparate;
+			}
+			set
+			{
+				SetProperty(ref m_switchColorSeparate, value, "SwitchColorSeparate");
+			}
+		}
+
 		public ButtonSettings()
 		{
 			ButtonScale = 1f;
 			ScrollViewHeightScale = 1f;
 			LayoutMode = 0;
 			HighPartTypePriority = false;
-			MaxSeparationCount = 3;
+			MaxSeparationCount = 64;
 			DisplayButtonIndex = false;
+			ButtonIndexQwerty = false;
+			SwitchColorSeparate = true;
 		}
 
 		public void Update(ButtonSettings settings)
@@ -118,6 +148,8 @@ namespace Bpsim
 				HighPartTypePriority = settings.HighPartTypePriority;
 				MaxSeparationCount = settings.MaxSeparationCount;
 				DisplayButtonIndex = settings.DisplayButtonIndex;
+				ButtonIndexQwerty = settings.ButtonIndexQwerty;
+				SwitchColorSeparate = settings.SwitchColorSeparate;
 			}
 		}
 	}

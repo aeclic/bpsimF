@@ -566,6 +566,29 @@ namespace Bpsim.UI
 			}
 		}
 
+		protected override void SetDyeColors(Color disabled, Color enabled)
+		{
+			base.SetDyeColors(disabled, enabled);
+			if (!TryInitializeControls())
+			{
+				return;
+			}
+			m_background.color = m_disabledColor;
+			m_verticalFill.color = m_enabledColor;
+			if (m_upTriggerButton != null)
+			{
+				m_upTriggerButton.ApplyDyeColors(m_disabledColor, m_enabledColor);
+			}
+			if (m_downTriggerButton != null)
+			{
+				m_downTriggerButton.ApplyDyeColors(m_disabledColor, m_enabledColor);
+			}
+			if (m_resetTriggerButton != null)
+			{
+				m_resetTriggerButton.ApplyDyeColors(m_disabledColor, m_enabledColor);
+			}
+		}
+
 		public override void Reset()
 		{
 			if (!TryInitializeControls())

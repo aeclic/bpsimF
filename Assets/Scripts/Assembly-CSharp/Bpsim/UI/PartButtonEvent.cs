@@ -19,9 +19,9 @@ namespace Bpsim.UI
 			ButtonIndex = buttonIndex;
 		}
 
-		public static PartButtonEvent CreateTriggerEvent(Entity part)
+		public static PartButtonEvent CreateTriggerEvent(Entity part, int buttonIndex = 0)
 		{
-			return new PartButtonEvent(part, PartButtonType.Trigger, 0f);
+			return new PartButtonEvent(part, PartButtonType.Trigger, 0f, buttonIndex);
 		}
 
 		public static PartButtonEvent CreateSliderEvent(Entity part, float value, int buttonIndex = 0)

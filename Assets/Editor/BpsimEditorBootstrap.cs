@@ -23,6 +23,7 @@
 // Turning the job debugger off is still worth doing here: with no embedded safety handles
 // there is nothing for it to track, and the Editor otherwise keeps paying for the bookkeeping
 // on every schedule. Assembly-CSharp-Editor is Editor-only, so player builds are unaffected.
+using MCPForUnity.Editor.Windows;
 using Unity.Jobs.LowLevel.Unsafe;
 using UnityEditor;
 using UnityEngine;
@@ -33,6 +34,17 @@ internal static class BpsimEditorBootstrap
     private static void OnEditorDomainLoad()
     {
         JobsUtility.JobDebuggerEnabled = false;
+        EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+    }
+
+    private static void OnPlayModeStateChanged(PlayModeStateChange state)
+    {
+        if (state == PlayModeStateChange.ExitingEditMode)
+        {
+            // Coplay 10.3 polls the local server synchronously from its window.
+            // Closing the window removes the poll and keeps the MCP session available.
+            MCPForUnityEditorWindow.CloseAllOpenWindows();
+        }
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]

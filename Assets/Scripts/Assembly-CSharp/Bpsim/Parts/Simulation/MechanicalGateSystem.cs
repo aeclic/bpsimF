@@ -64,17 +64,45 @@ namespace Bpsim.Parts.Simulation
 			for (int i = 0; i < gates.Length; i++)
 			{
 				Entity entity = gates[i];
+				// 只推进模拟场景里的闸门实体，绝不改建造态预览实体。
+				if (!SuspensionRuntime.IsSimulationPart(EntityManager, entity))
+				{
+					continue;
+				}
 				MechanicalGate gate = EntityManager.GetComponentData<MechanicalGate>(entity);
 				if (gate.Advance(deltaTime))
 				{
 					EntityManager.SetComponentData(entity, gate);
 				}
-				// BPSS 的 FixedUpdate 每帧无条件写 transform / 材质 alpha（不只在动画期间），
-				// 这里照做：一来门板不透明度要一直压着（别的系统可能重置 MaterialColor），
-				// 二来碰撞体的「只在量化档位变化时重建」也因此有了每帧的兜底检查。
 				UpdateVisuals(entity, gate);
 				RebuildCollider(entity, ref gate);
 			}
+		}
+
+		internal void ClearRuntimeResources()
+		{
+			EntityManager.CompleteAllTrackedJobs();
+			using NativeArray<Entity> gates = m_gateQuery.ToEntityArray(Allocator.Temp);
+			for (int i = 0; i < gates.Length; i++)
+			{
+				Entity entity = gates[i];
+				if (!EntityManager.Exists(entity) || !EntityManager.HasComponent<MechanicalGate>(entity))
+				{
+					continue;
+				}
+				MechanicalGate gate = EntityManager.GetComponentData<MechanicalGate>(entity);
+				if (gate.OwnedCompound.IsCreated || gate.PendingDispose.IsCreated)
+				{
+					gate.DisposeOwnedColliders();
+					gate.BuiltLength = -1f;
+					EntityManager.SetComponentData(entity, gate);
+				}
+			}
+		}
+
+		protected override void OnDestroy()
+		{
+			ClearRuntimeResources();
 		}
 
 		/// <summary>BPSS 直接改两个子物体的 Transform；这里写 ECS 的 LocalTransform + PostTransformScale。</summary>
@@ -132,7 +160,8 @@ namespace Bpsim.Parts.Simulation
 
 		/// <summary>
 		/// 重建复合碰撞体：根件 1×1×1 的盒子 + 当前长度的门板。
-		/// <c>value &lt;= 0</c> 时只留根件（等价于原版 <c>m_gateCollider.enabled = value &gt; 0</c>）。
+		/// <c>value &lt;= 0</c> 时只留根件（等价于 BPLE <c>m_gateCollider.enabled = value &gt; 0</c>）。
+		/// 保留实体当前的 <see cref="CollisionFilter"/> 与物理材质，避免破坏同连通块防自撞过滤。
 		/// </summary>
 		private void RebuildCollider(Entity root, ref MechanicalGate gate)
 		{
@@ -141,10 +170,45 @@ namespace Bpsim.Parts.Simulation
 				return;
 			}
 			float quantized = gate.Progress >= 1f ? gate.Value : math.round(gate.Value / BuildStep) * BuildStep;
+			if (quantized < 1E-4f)
+			{
+				quantized = 0f;
+			}
+			if (gate.BuiltLength < 0f && quantized <= 0f)
+			{
+				// 初始未展开时根实体本身已经是 1×1×1 盒子，无需多余重建。
+				gate.BuiltLength = 0f;
+				EntityManager.SetComponentData(root, gate);
+				return;
+			}
 			if (math.abs(quantized - gate.BuiltLength) < 1E-4f)
 			{
 				return;
 			}
+			CollisionFilter filter = CollisionFilter.Default;
+			Material physicsMaterial = Material.Default;
+			PhysicsCollider existing = EntityManager.GetComponentData<PhysicsCollider>(root);
+			if (existing.Value.IsCreated)
+			{
+				filter = existing.Value.Value.GetCollisionFilter();
+				if (existing.Value.Value.Type == ColliderType.Box)
+				{
+					unsafe
+					{
+						physicsMaterial = ((BoxCollider*)existing.Value.GetUnsafePtr())->Material;
+					}
+				}
+			}
+			bool selfCollision = UserSettings.Instance != null && UserSettings.Instance.SimulationSettings.PartSelfCollision;
+			if (!selfCollision && EntityManager.HasComponent<PartConnectedComponent>(root))
+			{
+				int compIdx = EntityManager.GetComponentData<PartConnectedComponent>(root).Index;
+				if (compIdx >= 0)
+				{
+					filter = PartCollisionFilter.FilterFor(compIdx);
+				}
+			}
+
 			gate.BuiltLength = quantized;
 			EntityManager.SetComponentData(root, gate);
 			NativeList<CompoundCollider.ColliderBlobInstance> list = new NativeList<CompoundCollider.ColliderBlobInstance>(2, Allocator.Temp);
@@ -155,8 +219,8 @@ namespace Bpsim.Parts.Simulation
 			BlobAssetReference<Collider> blade = default(BlobAssetReference<Collider>);
 			try
 			{
-				// 根件自身的 1×1×1 盒体（BPSS 预制体 Part_MechanicalPart_N 的 BoxCollider）。
-				body = PartPhysics.CreateBox(float3.zero, new float3(1f, 1f, 1f));
+				// 根件自身的 1×1×1 盒体（BPLE 预制体 Part_MechanicalGate_01_SET 的 BoxCollider）。
+				body = PartPhysics.CreateBox(float3.zero, new float3(1f, 1f, 1f), physicsMaterial);
 				list.Add(new CompoundCollider.ColliderBlobInstance
 				{
 					CompoundFromChild = RigidTransform.identity,
@@ -166,11 +230,11 @@ namespace Bpsim.Parts.Simulation
 				if (quantized > 0f)
 				{
 					// 门板：本地中心 (0.5 + value/2, 0, 0)，尺寸 (value·width, 0.5·thickness, 1)。
-					// 预制体里 GateCollider 的 BoxCollider 是 1×0.5×1，靠 localScale 缩放，
+					// BPLE 预制体里 GateCollider 的 BoxCollider 是 1×0.5×1，靠 localScale 缩放，
 					// 所以 y 方向要再乘 0.5。
 					float3 center = new float3(0.5f + quantized * 0.5f, 0f, 0f);
 					float3 size = new float3(quantized * gate.Width, 0.5f * gate.Thickness, 1f);
-					blade = PartPhysics.CreateBox(float3.zero, size);
+					blade = PartPhysics.CreateBox(float3.zero, size, physicsMaterial);
 					list.Add(new CompoundCollider.ColliderBlobInstance
 					{
 						CompoundFromChild = new RigidTransform(quaternion.identity, center),
@@ -179,10 +243,15 @@ namespace Bpsim.Parts.Simulation
 					});
 				}
 				BlobAssetReference<Collider> compound = CompoundCollider.Create(list.AsArray());
+				compound.Value.SetCollisionFilter(filter);
 				EntityManager.SetComponentData(root, new PhysicsCollider
 				{
 					Value = compound
 				});
+				if (!EntityManager.HasComponent<PartIsolatedCollider>(root))
+				{
+					EntityManager.AddComponent<PartIsolatedCollider>(root);
+				}
 				// 旧复合体延后一次重建再释放：换组件的那一帧物理系统还要用它做缓存替换。
 				if (gate.PendingDispose.IsCreated)
 				{

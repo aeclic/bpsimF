@@ -94,6 +94,10 @@ namespace Bpsim.Parts
 		/// </summary>
 		public static string GetDisplayName(PartTypeInfo info)
 		{
+			if (Bpsim.Mods.ModPartRegistry.TryGetPartDisplayName(info, out string customPartName))
+			{
+				return customPartName;
+			}
 			if (s_names.TryGetValue(info, out string name) && !string.IsNullOrEmpty(name))
 			{
 				return name;

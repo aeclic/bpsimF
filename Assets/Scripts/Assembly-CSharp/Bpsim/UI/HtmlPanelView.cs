@@ -582,6 +582,7 @@ namespace Bpsim.UI
 		// ─────────────────────────── 桌面端（Vuplex） ───────────────────────────
 
 #if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX
+		private static bool s_desktopChromiumConfigured;
 		private CanvasWebViewPrefab m_desktopPrefab;
 		private IWebView m_desktopView;
 
@@ -593,6 +594,19 @@ namespace Bpsim.UI
 				// 编辑器里只装了 Standalone 插件；没有 Android/iOS 后端时别让 Vuplex 抛异常，退回 Mock。
 				Vuplex.WebView.Internal.WebPluginFactory.IgnoreMissingPluginInEditor = true;
 #endif
+				if (!s_desktopChromiumConfigured)
+				{
+					s_desktopChromiumConfigured = true;
+					try
+					{
+						// 规避部分 Windows 环境（低完整性 / 安全软件）下 libcef 沙箱校验触发 0x80000003 崩溃导致白屏。
+						StandaloneWebView.SetCommandLineArguments("--no-sandbox");
+					}
+					catch (Exception)
+					{
+						// Chromium 已在运行或已提前配置时忽略。
+					}
+				}
 				m_desktopPrefab = CanvasWebViewPrefab.Instantiate();
 				m_desktopPrefab.KeyboardEnabled = m_keyboardEnabled;
 				m_desktopPrefab.LogConsoleMessages = false;

@@ -425,6 +425,8 @@ namespace Bpsim.QA
 			bool oldOverlay = manager.PartDrawer.Settings.Overlay;
 			bool oldGridless = scene.GridlessEnabled;
 			bool oldQuickBuild = UserSettings.Instance.InteractionSettings.QuickBuild;
+			bool oldContinuousPlacement = UserSettings.Instance.InteractionSettings.ContinuousPlacement;
+			float pointerClock = Time.unscaledTime + 10f;
 			var frame = new PartTypeInfo(PartType.MetalFrame, 0);
 			var pig = new PartTypeInfo(PartType.Pig, 0);
 			EntityManager em = manager.System.EntityManager;
@@ -565,6 +567,51 @@ namespace Bpsim.QA
 				Check("palette drag | next click retains remembered flip beside an opposite neighbor", Grid(-4).HasPart
 					&& em.GetComponentData<PartTypeValue>(Grid(-4).Part).Value == tail && em.GetComponentData<PartTransform>(Grid(-4).Part).Flipped);
 
+				// ---- 长按连续放置（默认开启）----
+				Check("continuous placement | default setting is enabled", new InteractionSettings().ContinuousPlacement);
+				scene.Unmanaged.ClearParts();
+				ui.PartSelector.SelectForPlacement(frame, 0, false);
+				UserSettings.Instance.InteractionSettings.ContinuousPlacement = true;
+				before = ui.BuildTool.History.Count;
+				Step(-5, touch: true);
+				Step(-5, left: true, touch: true);
+				Step(-5, left: true, touch: true, dt: 0.2f);
+				Check("continuous placement | touch below threshold waits", !Grid(-5).HasPartContainer);
+				Step(-5, left: true, touch: true, dt: 0.25f);
+				Check("continuous placement | touch hold activates at 0.4s", Grid(-5).HasPartContainer && ui.BuildTool.History.Count == before + 1);
+				Step(-2, left: true, touch: true, dt: 0.05f);
+				Check("continuous placement | touch drag fills segment with one undo", Grid(-5).HasPartContainer
+					&& Grid(-4).HasPartContainer && Grid(-3).HasPartContainer && Grid(-2).HasPartContainer
+					&& ui.BuildTool.History.Count == before + 1);
+				Step(-2, touch: true, dt: 0.05f);
+				ui.BuildTool.Undo();
+				Check("continuous placement | single undo reverts entire touch stroke", !Grid(-5).HasPartContainer
+					&& !Grid(-4).HasPartContainer && !Grid(-3).HasPartContainer && !Grid(-2).HasPartContainer);
+
+				// 触屏关闭连续放置后，长按拖动不再连续铺件。
+				UserSettings.Instance.InteractionSettings.ContinuousPlacement = false;
+				Step(2, touch: true);
+				Step(2, left: true, touch: true);
+				Step(2, left: true, touch: true, dt: 0.45f);
+				Step(4, left: true, touch: true, dt: 0.05f);
+				Step(4, touch: true, dt: 0.05f);
+				Check("continuous placement | disabled blocks touch drag placement", !Grid(2).HasPartContainer
+					&& !Grid(3).HasPartContainer && !Grid(4).HasPartContainer);
+
+				// 鼠标关闭连续放置后，点击只放 1 格，拖动不连放；开启后拖动连放。
+				Step(2, left: true);
+				Step(4, left: true);
+				Step(4);
+				Check("continuous placement | disabled limits mouse to click cell", Grid(2).HasPartContainer
+					&& !Grid(3).HasPartContainer && !Grid(4).HasPartContainer);
+
+				UserSettings.Instance.InteractionSettings.ContinuousPlacement = true;
+				Step(5, left: true);
+				Step(7, left: true);
+				Step(7);
+				Check("continuous placement | enabled allows mouse drag placement", Grid(5).HasPartContainer
+					&& Grid(6).HasPartContainer && Grid(7).HasPartContainer);
+
 				bool MatchesDraggedPart(Entity entity)
 				{
 					if (entity == Entity.Null) return false;
@@ -581,6 +628,7 @@ namespace Bpsim.QA
 				manager.PartDrawer.Settings.Overlay = oldOverlay;
 				scene.GridlessEnabled = oldGridless;
 				UserSettings.Instance.InteractionSettings.QuickBuild = oldQuickBuild;
+				UserSettings.Instance.InteractionSettings.ContinuousPlacement = oldContinuousPlacement;
 			}
 
 			PartGridInfo Grid(int x)
@@ -589,11 +637,12 @@ namespace Bpsim.QA
 				return grid;
 			}
 
-			void Step(float x, bool left = false, bool right = false, bool touch = false)
+			void Step(float x, bool left = false, bool right = false, bool touch = false, float dt = 0f)
 			{
+				if (dt > 0f) pointerClock += dt;
 				Vector2 point = SceneCamera.Instance.Camera.WorldToScreenPoint(new Vector3(x, 0f));
 				previousField.SetValue(screen, screen.Pointer);
-				pointerField.SetValue(screen, new SceneScreen.PointerData(left, right, false, point, Vector2.zero, 0f, Time.unscaledTime, isTouch: touch));
+				pointerField.SetValue(screen, new SceneScreen.PointerData(left, right, false, point, Vector2.zero, 0f, pointerClock, isTouch: touch));
 				updateTool.Invoke(ui.BuildTool, null);
 				manager.PartDrawer.Update(manager);
 			}

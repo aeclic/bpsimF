@@ -154,6 +154,11 @@ namespace Bpsim.Parts.Gameplay
 
 		private static PartBehavior CreateBehavior(PartTypeInfo info)
 		{
+			PartBehavior modBehavior = Bpsim.Mods.ModPartRegistry.CreateBehavior(info);
+			if (modBehavior != null)
+			{
+				return modBehavior;
+			}
 			switch (info.PartType)
 			{
 			case PartType.GrapplingHook:
@@ -406,7 +411,41 @@ namespace Bpsim.Parts.Gameplay
 		public void Retire(Entity part) => TNTDamage.Retire(part);
 		public void Detach(Entity part) => TNTDamage.Detach(part);
 
+		/// <summary>由 <see cref="Simulation.ModPartSimulationSystem"/> 在物理步之后调用，驱动自定义部件的物理同步。</summary>
+		internal void TickAfterPhysics(float deltaTime)
+		{
+			if (!m_running || m_behaviors.Count == 0)
+			{
+				return;
+			}
+			float dt = Mathf.Max(deltaTime, 1E-05f);
+			foreach (KeyValuePair<Entity, PartBehavior> item in m_behaviors)
+			{
+				if (item.Value.Kind != PartGameplayKind.ModCustom)
+				{
+					continue;
+				}
+				if (!Em.Exists(item.Key))
+				{
+					continue;
+				}
+				try
+				{
+					item.Value.OnPhysicsStep(dt);
+				}
+				catch (System.Exception exception)
+				{
+					Debug.LogWarning("[PartGameplay] OnPhysicsStep " + item.Value.Describe() + " failed: " + exception);
+				}
+			}
+		}
+
 		public void Trigger(Entity part)
+		{
+			Trigger(part, 0);
+		}
+
+		public void Trigger(Entity part, int buttonIndex)
 		{
 			PartBehavior behavior = Find(part);
 			if (behavior == null)
@@ -414,17 +453,22 @@ namespace Bpsim.Parts.Gameplay
 				return;
 			}
 			Debug.Log("[PartGameplay] trigger " + behavior.Describe());
-			behavior.Trigger();
+			behavior.OnTriggerButton(buttonIndex);
 		}
 
 		public bool IsEnabled(Entity part)
+		{
+			return IsEnabled(part, 0);
+		}
+
+		public bool IsEnabled(Entity part, int buttonIndex)
 		{
 			PartBehavior behavior = Find(part);
 			if (behavior == null)
 			{
 				return false;
 			}
-			return behavior.Enabled;
+			return behavior.IsButtonEnabled(buttonIndex);
 		}
 
 		public string Describe()

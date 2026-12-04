@@ -38,17 +38,18 @@ namespace Bpsim.Parts
 		{
 			PartCollection<ManagedPart> partCollection = PartManager.Instance.Factory.PartCollection;
 			NativeParallelHashMap<PartTypeInfo, Entity> result = new NativeParallelHashMap<PartTypeInfo, Entity>(CountParts(partCollection) + 64, Allocator.Persistent);
-			for (int i = 0; i < partCollection.Length; i++)
+			foreach (PartType partType in partCollection.PartTypes)
 			{
-				PartType partType = (PartType)i;
 				if (!partCollection.TryFindParts(partType, out var entry))
 				{
 					continue;
 				}
 				foreach (KeyValuePair<int, ManagedPart> datum in entry.Data)
 				{
+					PartTypeInfo info = new PartTypeInfo(partType, datum.Key);
 					Entity item = PartEntityFactory.Create(context, datum.Value.gameObject, prefab: true);
-					result.Add(new PartTypeInfo(partType, datum.Key), item);
+					Bpsim.Mods.ModPartRegistry.InvokeConfigureEntityPrefab(info, context.EntityManager, item);
+					result.Add(info, item);
 				}
 			}
 			return result;
@@ -57,9 +58,9 @@ namespace Bpsim.Parts
 		private static int CountParts(PartCollection<ManagedPart> partCollection)
 		{
 			int num = 0;
-			for (int i = 0; i < partCollection.Length; i++)
+			foreach (PartType partType in partCollection.PartTypes)
 			{
-				if (partCollection.TryFindParts((PartType)i, out var entry))
+				if (partCollection.TryFindParts(partType, out var entry))
 				{
 					num += entry.Data.Count;
 				}
@@ -88,6 +89,7 @@ namespace Bpsim.Parts
 			// 变体是运行期才冒出来的，容量可能在原版部件铺满后已经用尽。
 			EnsureCapacity(m_prefabCollection.Count() + 1);
 			Entity entity = PartEntityFactory.Create(m_context, part.gameObject, prefab: true);
+			Bpsim.Mods.ModPartRegistry.InvokeConfigureEntityPrefab(info, m_context.EntityManager, entity);
 			m_prefabCollection.Add(info, entity);
 			return true;
 		}

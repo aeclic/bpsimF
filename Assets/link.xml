@@ -5,4 +5,10 @@
     <type fullname="Bpsim.Modding.IBpsimMod" preserve="all" />
     <type fullname="Bpsim.Parts.FrameShapeSystem" preserve="all" />
   </assembly>
+  <!-- IL2CPP 的 Android 包（ARM64 只能走 IL2CPP）按名字反射加载这些 Havok 类型：
+       PlayerSelfTest.DescribeHavokNative / HavokBackendProbe / AnvilParityQA 用
+       Assembly.Load("Havok.Physics") + GetType("Havok.Physics.Plugin") 读取原生版本串，
+       托管 DLL 是预编译插件，必须整体保留，否则 AOT 会把它们剥掉。 -->
+  <assembly fullname="Havok.Physics" preserve="all" />
+  <assembly fullname="Havok.Physics.Hybrid" preserve="all" />
 </linker>
