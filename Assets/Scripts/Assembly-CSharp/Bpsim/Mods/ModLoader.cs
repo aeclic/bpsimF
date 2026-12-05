@@ -85,7 +85,7 @@ namespace Bpsim.Mods
 			// ARM64 的 Android 包只能走 IL2CPP，而 IL2CPP 没有运行时代码生成：
 			// Assembly.LoadFrom 在 AOT 运行时不可用，CodeDom 编译器也不存在。
 			// 这里提前给出可操作的原因，而不是让入口加载在深处抛 TypeLoadException。
-			if (pkg.HasCode && !SupportsRuntimeAssemblies)
+			if ((pkg.HasCode || ModScriptCompiler.HasSources(pkg.Directory)) && !SupportsRuntimeAssemblies)
 			{
 				Fail(pkg, RuntimeAssemblyUnsupported);
 				error = RuntimeAssemblyUnsupported;
@@ -274,16 +274,33 @@ namespace Bpsim.Mods
 				}
 			}
 
-			if (entryTypes.Count > 1)
-			{
-				error = "程序集里有 " + entryTypes.Count + " 个 ModEntryPoint 子类（只能有一个）";
-				return null;
-			}
-
 			ModEntryPoint entry = null;
 			if (entryTypes.Count == 1)
 			{
 				entry = (ModEntryPoint)Activator.CreateInstance(entryTypes[0]);
+			}
+			else if (entryTypes.Count > 1)
+			{
+				Type matched = null;
+				string declared = pkg.Manifest?.entryType;
+				if (!string.IsNullOrWhiteSpace(declared))
+				{
+					foreach (Type candidate in entryTypes)
+					{
+						if (string.Equals(candidate.FullName, declared, StringComparison.Ordinal)
+							|| string.Equals(candidate.Name, declared, StringComparison.Ordinal))
+						{
+							matched = candidate;
+							break;
+						}
+					}
+				}
+				if (matched == null)
+				{
+					error = "程序集里有 " + entryTypes.Count + " 个 ModEntryPoint 子类（只能有一个）";
+					return null;
+				}
+				entry = (ModEntryPoint)Activator.CreateInstance(matched);
 			}
 			else if (legacyTypes.Count > 0)
 			{

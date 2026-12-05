@@ -402,7 +402,12 @@ namespace Bpsim.Parts
 			}
 		}
 
-		public static void CreateComponents(Context context, Component[] components, Entity entity, bool hingeHalf = false)
+		public static void CreateComponents(Context context, Component[] components, Entity entity)
+		{
+			CreateComponents(context, components, entity, hingeHalf: false);
+		}
+
+		public static void CreateComponents(Context context, Component[] components, Entity entity, bool hingeHalf)
 		{
 			foreach (Component component in components)
 			{
@@ -410,7 +415,12 @@ namespace Bpsim.Parts
 			}
 		}
 
-		public static void CreateComponent(Context context, Component component, Entity entity, bool hingeHalf = false)
+		public static void CreateComponent(Context context, Component component, Entity entity)
+		{
+			CreateComponent(context, component, entity, hingeHalf: false);
+		}
+
+		public static void CreateComponent(Context context, Component component, Entity entity, bool hingeHalf)
 		{
 			if (!(component is Transform component2))
 			{
@@ -519,7 +529,12 @@ namespace Bpsim.Parts
 			}
 		}
 
-		public static void CreateColllider(Context context, UnityEngine.Collider component, Entity entity, bool hingeHalf = false)
+		public static void CreateColllider(Context context, UnityEngine.Collider component, Entity entity)
+		{
+			CreateColllider(context, component, entity, hingeHalf: false);
+		}
+
+		public static void CreateColllider(Context context, UnityEngine.Collider component, Entity entity, bool hingeHalf)
 		{
 			// Tread and support leaves must retain their separate authored materials.
 			context.EntityManager.AddComponentData(entity, new PhysicsCollider

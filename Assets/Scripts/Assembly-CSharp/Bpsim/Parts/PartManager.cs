@@ -201,7 +201,12 @@ namespace Bpsim.Parts
 		/// 模拟时的运动学物理地面）。QA / 关卡引擎内部造的空测试场景保持 false，
 		/// 不受这块地面的影响。
 		/// </param>
-		public void LoadEmptyScene(string name, bool flatGround = false)
+		public void LoadEmptyScene(string name)
+		{
+			LoadEmptyScene(name, flatGround: false);
+		}
+
+		public void LoadEmptyScene(string name, bool flatGround)
 		{
 			int sceneID = m_sceneID;
 			PartScene partScene = CreateScene(sceneID, name, m_entityManager.World);
@@ -232,7 +237,12 @@ namespace Bpsim.Parts
 		/// 也就是玩家点「加载存档」时默认看到的样子。关卡自带的存档由调用方传 false，
 		/// 让它们继续用自己的地形。
 		/// </param>
-		public SchematicsFormat LoadScene(Stream stream, string name, SchematicsFormat format, bool flatGround = false)
+		public SchematicsFormat LoadScene(Stream stream, string name, SchematicsFormat format)
+		{
+			return LoadScene(stream, name, format, flatGround: false);
+		}
+
+		public SchematicsFormat LoadScene(Stream stream, string name, SchematicsFormat format, bool flatGround)
 		{
 			MemoryStream bufferedStream = null;
 			Stream loadStream = stream;

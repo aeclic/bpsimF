@@ -447,14 +447,16 @@ namespace Bpsim.Mods
 			ModPackage pkg = ModPackageStore.InstallZip(zipPath);
 			Rescan();
 			ModEcsBridge.SyncAll(Packages);
-			ModPackage found = Find(pkg.Id);
+			ModPackage found = (pkg.Guid != Guid.Empty ? ModRegistry.GetModById(pkg.Guid) : null) ?? Find(pkg.Id);
 			if (found != null)
 			{
-				m_config.SetEnabled(found.Guid, true);
-				m_config.Save(ModPaths.ConfigPath);
-				found.Enabled = true;
-				LoadPackage(found);
-				ModEcsBridge.UpdateOne(found);
+				// 走 SetEnabled 以便自动按拓扑顺序启用已安装的前置 Mod（例如 BpsimCowork -> BpsimAgent）。
+				SetEnabled(found.Id, true);
+				if (found.Enabled && !found.IsLoaded)
+				{
+					LoadPackage(found);
+					ModEcsBridge.UpdateOne(found);
+				}
 			}
 			Changed?.Invoke();
 			return found ?? pkg;
@@ -501,7 +503,7 @@ namespace Bpsim.Mods
 			List<ModPackage> toEnable = new List<ModPackage>();
 			foreach (ModPackage probe in probed)
 			{
-				ModPackage found = Find(probe.Id);
+				ModPackage found = (probe.Guid != Guid.Empty ? ModRegistry.GetModById(probe.Guid) : null) ?? Find(probe.Id);
 				if (found != null)
 				{
 					toEnable.Add(found);

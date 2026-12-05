@@ -697,7 +697,12 @@ namespace Bpsim.Parts.Gameplay
 		/// 按 <c>SpriteID.Value</c> 把 UV/顶点写进 <c>MeshRect</c>/<c>MeshUVRect</c>，
 		/// 所以不需要碰任何 GameObject。
 		/// </remarks>
-		public static int SetFuelTubeSprite(Entity root, string spriteName, float? angle = null)
+		public static int SetFuelTubeSprite(Entity root, string spriteName)
+		{
+			return SetFuelTubeSprite(root, spriteName, null);
+		}
+
+		public static int SetFuelTubeSprite(Entity root, string spriteName, float? angle)
 		{
 			EntityManager em = Em;
 			if (!em.Exists(root) || !em.HasBuffer<LinkedEntityGroup>(root))

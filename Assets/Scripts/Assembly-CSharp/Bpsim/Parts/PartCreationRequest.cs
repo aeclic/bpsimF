@@ -63,6 +63,16 @@ namespace Bpsim.Parts
 		{
 		}
 
+		public PartCreationRequest(Entity entity, int sceneID, PartTypeInfo typeInfo, int coordX, int coordY, int rotation, bool flipped, float offsetX, float offsetY, float rotationDegrees, float scaleX, float scaleY, int layer, bool autoAlign)
+			: this(entity, sceneID, typeInfo, coordX, coordY, rotation, flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, layer, autoAlign, 0, 0)
+		{
+		}
+
+		public PartCreationRequest(Entity entity, int sceneID, PartTypeInfo typeInfo, int coordX, int coordY, int rotation, bool flipped, float offsetX, float offsetY, float rotationDegrees, float scaleX, float scaleY, int layer, bool autoAlign, int frameShape)
+			: this(entity, sceneID, typeInfo, coordX, coordY, rotation, flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, layer, autoAlign, frameShape, 0)
+		{
+		}
+
 		public PartCreationRequest(Entity entity, int sceneID, PartTypeInfo typeInfo, int coordX, int coordY, int rotation, bool flipped, float offsetX, float offsetY, float rotationDegrees, float scaleX, float scaleY, int layer, bool autoAlign, int frameShape = 0, int drawLayer = 0)
 		{
 			Entity = entity;

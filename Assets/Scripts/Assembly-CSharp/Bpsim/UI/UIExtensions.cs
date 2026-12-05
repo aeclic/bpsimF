@@ -32,8 +32,13 @@ namespace Bpsim.UI
 			return eventSystem.IsPointerOverUIObject(position, out raycastResult);
 		}
 
+		public static bool IsPointerOverUIObject(this EventSystem eventSystem, Vector2 position, out RaycastResult raycastResult)
+		{
+			return eventSystem.IsPointerOverUIObject(position, out raycastResult, passthrough: null);
+		}
+
 		public static bool IsPointerOverUIObject(this EventSystem eventSystem, Vector2 position, out RaycastResult raycastResult,
-			GameObject passthrough = null)
+			GameObject passthrough)
 		{
 			PointerEventData pointerEventData = new PointerEventData(eventSystem);
 			pointerEventData.position = position;

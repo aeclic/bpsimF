@@ -70,6 +70,16 @@ namespace Bpsim.Parts
 			{
 			}
 
+			public Unit(int x, int y, int type, int index, int rotation, bool flipped, float offsetX, float offsetY, float rotationDegrees, float scaleX, float scaleY, int layer)
+				: this(x, y, type, index, rotation, flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, layer, 0, 0)
+			{
+			}
+
+			public Unit(int x, int y, int type, int index, int rotation, bool flipped, float offsetX, float offsetY, float rotationDegrees, float scaleX, float scaleY, int layer, int frameShape)
+				: this(x, y, type, index, rotation, flipped, offsetX, offsetY, rotationDegrees, scaleX, scaleY, layer, frameShape, 0)
+			{
+			}
+
 			public Unit(int x, int y, int type, int index, int rotation, bool flipped, float offsetX, float offsetY, float rotationDegrees, float scaleX, float scaleY, int layer, int frameShape = 0, int drawLayer = 0)
 			{
 				X = x;

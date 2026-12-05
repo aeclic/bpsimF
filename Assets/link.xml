@@ -1,10 +1,8 @@
 <linker>
-  <assembly fullname="Assembly-CSharp">
-    <type fullname="Bpsim.Mods.BepInExHost.BpsimModHost" preserve="all" />
-    <type fullname="Bpsim.Modding.ModManifest" preserve="all" />
-    <type fullname="Bpsim.Modding.IBpsimMod" preserve="all" />
-    <type fullname="Bpsim.Parts.FrameShapeSystem" preserve="all" />
-  </assembly>
+  <!-- 外置 Mod DLL 在运行时通过直接引用与反射调用 Assembly-CSharp 里的 Mod API、部件与 UI 成员
+       （含二进制兼容重载）；必须整体保留 Assembly-CSharp，避免 Android 打包开启 Managed Stripping
+       时把宿主自身未直接调用的公开 API 裁掉，导致 Mod 抛出 MissingMethodException / TypeLoadException。 -->
+  <assembly fullname="Assembly-CSharp" preserve="all" />
   <!-- IL2CPP 的 Android 包（ARM64 只能走 IL2CPP）按名字反射加载这些 Havok 类型：
        PlayerSelfTest.DescribeHavokNative / HavokBackendProbe / AnvilParityQA 用
        Assembly.Load("Havok.Physics") + GetType("Havok.Physics.Plugin") 读取原生版本串，

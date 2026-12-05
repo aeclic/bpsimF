@@ -212,7 +212,13 @@ namespace Bpsim.Mods
 			return sp;
 		}
 
-		public static Canvas CreateCanvas(string name, int order, bool fitWidth = false)
+		/// <summary>两参二进制兼容重载：防止基于旧签名编译的外置 Mod 抛出 MissingMethodException。</summary>
+		public static Canvas CreateCanvas(string name, int order)
+		{
+			return CreateCanvas(name, order, fitWidth: false);
+		}
+
+		public static Canvas CreateCanvas(string name, int order, bool fitWidth)
 		{
 			GameObject go = new GameObject(name, typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
 			Canvas canvas = go.GetComponent<Canvas>();

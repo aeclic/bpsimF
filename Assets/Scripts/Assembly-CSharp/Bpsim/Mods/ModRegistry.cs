@@ -227,9 +227,8 @@ namespace Bpsim.Mods
 			{
 				return;
 			}
-			for (int i = 0; i < collection.Length; i++)
+			foreach (PartType type in collection.PartTypes)
 			{
-				PartType type = (PartType)i;
 				if (!collection.TryFindParts(type, out PartCollection<ManagedPart>.Entry entry) || entry == null)
 				{
 					continue;

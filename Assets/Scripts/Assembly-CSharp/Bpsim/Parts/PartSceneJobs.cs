@@ -254,7 +254,13 @@ namespace Bpsim.Parts
 		}
 
 		[RequiresSyncPoint]
-		public static PlacePartsJob PlaceParts(PartScene partScene, bool overlay, NativeArray<Schematics.Unit> schematics, bool freshScene = false)
+		public static PlacePartsJob PlaceParts(PartScene partScene, bool overlay, NativeArray<Schematics.Unit> schematics)
+		{
+			return PlaceParts(partScene, overlay, schematics, freshScene: false);
+		}
+
+		[RequiresSyncPoint]
+		public static PlacePartsJob PlaceParts(PartScene partScene, bool overlay, NativeArray<Schematics.Unit> schematics, bool freshScene)
 		{
 			return new PlacePartsJob
 			{
@@ -276,7 +282,12 @@ namespace Bpsim.Parts
 			};
 		}
 
-		public static SavePartsJob SaveParts(NativeList<Entity> parts, NativeArray<Schematics.Unit> schematics, bool restrictRemoteTargets = false)
+		public static SavePartsJob SaveParts(NativeList<Entity> parts, NativeArray<Schematics.Unit> schematics)
+		{
+			return SaveParts(parts, schematics, restrictRemoteTargets: false);
+		}
+
+		public static SavePartsJob SaveParts(NativeList<Entity> parts, NativeArray<Schematics.Unit> schematics, bool restrictRemoteTargets)
 		{
 			return new SavePartsJob
 			{

@@ -150,7 +150,24 @@ namespace Bpsim.Mods
 			{
 				throw new InvalidDataException("无效的 Mod ID：" + id);
 			}
-			string target = Path.Combine(ModPaths.EnsureRoot(), id);
+			string root = ModPaths.EnsureRoot();
+			string target = Path.Combine(root, id);
+			if (overwrite && source.Guid != Guid.Empty)
+			{
+				// 同一个 GUID 的旧版可能以不同目录名装在 Mods/ 下（例如工坊包名与 install-<guid> 混用）。
+				// 覆盖安装时清理同 GUID 的旧目录，避免 ModLoader 按 GUID 去重时仍加载旧副本。
+				foreach (string existingDir in Directory.GetDirectories(root))
+				{
+					string dirName = Path.GetFileName(existingDir);
+					if (dirName.StartsWith(".", StringComparison.Ordinal)) continue;
+					if (string.Equals(Path.GetFullPath(existingDir), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) continue;
+					ModPackage existing = TryLoadPackage(existingDir, ModSource.Installed);
+					if (existing != null && existing.Guid == source.Guid)
+					{
+						try { Directory.Delete(existingDir, true); } catch { }
+					}
+				}
+			}
 			if (Directory.Exists(target))
 			{
 				if (!overwrite) throw new InvalidDataException("目标已存在：" + id);

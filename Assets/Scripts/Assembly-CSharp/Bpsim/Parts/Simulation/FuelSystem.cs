@@ -220,6 +220,9 @@ namespace Bpsim.Parts.Simulation
 			return m_states[group].Containers != 0;
 		}
 
+		/// <summary>兼容旧外置 Mod 的二进制调用。</summary>
+		public bool HasAvailableFuel(Entity consumer) => HasTank(consumer);
+
 		/// <summary>
 		/// 立即重建燃料拓扑。阀门 / 燃料箱在点击的同一帧改变了连通性时，
 		/// 紧接着的 <c>HasFuelSource()</c> 不该读到上一步的旧分组，所以由 behavior 主动催一次。

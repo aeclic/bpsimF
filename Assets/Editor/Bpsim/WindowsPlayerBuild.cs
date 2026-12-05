@@ -81,6 +81,13 @@ namespace Bpsim.EditorTools
             // before doing any work, so always point it at the directory we are about to build.
             EditorUserBuildSettings.SetBuildLocation(BuildTarget.StandaloneWindows64, exe);
 
+            // Mono builds load external Mod DLLs at runtime; never strip managed assemblies.
+            if (PlayerSettings.GetScriptingBackend(BuildTargetGroup.Standalone) == ScriptingImplementation.Mono2x)
+            {
+                PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Standalone, ManagedStrippingLevel.Disabled);
+                PlayerSettings.stripEngineCode = false;
+            }
+
             BeeEnvironment.CollapseCaseDuplicates();
 
             string progress = Path.Combine(projectRoot, "Logs", "player-build.log");

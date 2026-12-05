@@ -2,12 +2,22 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Reflection;
 using System.Text;
 using Bpsim.Modding;
 using Bpsim.Mods;
+using Bpsim.Parts;
+using Bpsim.Parts.Gameplay;
+using Bpsim.Parts.Simulation;
+using Bpsim.Physics.Anvil;
+using Bpsim.UI;
 using Newtonsoft.Json;
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Physics;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.EventSystems;
 
 namespace Bpsim.Mods.EditorTools
 {
@@ -46,6 +56,8 @@ namespace Bpsim.Mods.EditorTools
 			TestVersionCompare();
 			TestModdingConfig();
 			TestDependencies();
+			TestModBinaryAbiCompatibility();
+			TestSameGuidOverwrite();
 
 			s_log.AppendLine();
 			s_log.AppendLine("FAILURES: " + s_failures);
@@ -382,6 +394,143 @@ namespace Bpsim.Mods.EditorTools
 			finally
 			{
 				try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+			}
+		}
+
+		private static void TestModBinaryAbiCompatibility()
+		{
+			Section("外置 Mod 二进制 ABI 兼容重载");
+			const BindingFlags pubStatic = BindingFlags.Public | BindingFlags.Static;
+			const BindingFlags pubInst = BindingFlags.Public | BindingFlags.Instance;
+			Assembly gameAsm = typeof(ModUiKit).Assembly;
+
+			Check("ModUiKit.CreateCanvas(string, int)",
+				typeof(ModUiKit).GetMethod("CreateCanvas", pubStatic, null, new[] { typeof(string), typeof(int) }, null) != null);
+			Check("ModUiKit.CreateCanvas(string, int, bool)",
+				typeof(ModUiKit).GetMethod("CreateCanvas", pubStatic, null, new[] { typeof(string), typeof(int), typeof(bool) }, null) != null);
+
+			Check("PartButtonEvent.CreateTriggerEvent(Entity)",
+				typeof(PartButtonEvent).GetMethod("CreateTriggerEvent", pubStatic, null, new[] { typeof(Entity) }, null) != null);
+			Check("PartButtonEvent.CreateTriggerEvent(Entity, int)",
+				typeof(PartButtonEvent).GetMethod("CreateTriggerEvent", pubStatic, null, new[] { typeof(Entity), typeof(int) }, null) != null);
+			Check("PartButtonEvent.CreateSliderEvent(Entity, float)",
+				typeof(PartButtonEvent).GetMethod("CreateSliderEvent", pubStatic, null, new[] { typeof(Entity), typeof(float) }, null) != null);
+			Check("PartButtonEvent.CreateSliderEvent(Entity, float, int)",
+				typeof(PartButtonEvent).GetMethod("CreateSliderEvent", pubStatic, null, new[] { typeof(Entity), typeof(float), typeof(int) }, null) != null);
+
+			Type fileApiType = gameAsm.GetType("Bpsim.FileAPI");
+			Check("FileAPI.CreateFile(string)",
+				fileApiType != null && fileApiType.GetMethod("CreateFile", pubStatic, null, new[] { typeof(string) }, null) != null);
+			Type uiExtType = gameAsm.GetType("Bpsim.UI.UIExtensions");
+			Check("UIExtensions.IsPointerOverUIObject(EventSystem, Vector2, out RaycastResult)",
+				uiExtType != null && uiExtType.GetMethod("IsPointerOverUIObject", pubStatic, null, new[] { typeof(EventSystem), typeof(Vector2), typeof(RaycastResult).MakeByRefType() }, null) != null);
+			Check("PartManager.LoadEmptyScene(string)",
+				typeof(PartManager).GetMethod("LoadEmptyScene", pubInst, null, new[] { typeof(string) }, null) != null);
+			Check("PartManager.LoadScene(Stream, string, SchematicsFormat)",
+				typeof(PartManager).GetMethod("LoadScene", pubInst, null, new[] { typeof(Stream), typeof(string), typeof(SchematicsFormat) }, null) != null);
+			Type levelSessionType = gameAsm.GetType("Bpsim.Levels.LevelSession");
+			Check("LevelSession.LoadSceneFile(string, SchematicsFormat, out string)",
+				levelSessionType != null && levelSessionType.GetMethod("LoadSceneFile", pubStatic, null, new[] { typeof(string), typeof(SchematicsFormat), typeof(string).MakeByRefType() }, null) != null);
+			Check("PartGameplayUtil.SetFuelTubeSprite(Entity, string)",
+				typeof(PartGameplayUtil).GetMethod("SetFuelTubeSprite", pubStatic, null, new[] { typeof(Entity), typeof(string) }, null) != null);
+			Type fuelSystemType = gameAsm.GetType("Bpsim.Parts.Simulation.FuelSystem");
+			Check("FuelSystem.HasAvailableFuel(Entity)",
+				fuelSystemType != null && fuelSystemType.GetMethod("HasAvailableFuel", pubInst, null, new[] { typeof(Entity) }, null) != null);
+			Check("SandboxMap.SetGridVisible(bool)",
+				typeof(SandboxMap).GetMethod("SetGridVisible", pubStatic, null, new[] { typeof(bool) }, null) != null);
+
+			Type partEntityFactoryType = gameAsm.GetType("Bpsim.Parts.PartEntityFactory");
+			Type partEntityFactoryCtxType = gameAsm.GetType("Bpsim.Parts.PartEntityFactory+Context");
+			Check("PartEntityFactory.CreateComponents(Context, Component[], Entity)",
+				partEntityFactoryType != null && partEntityFactoryCtxType != null
+				&& partEntityFactoryType.GetMethod("CreateComponents", pubStatic, null, new[] { partEntityFactoryCtxType, typeof(Component[]), typeof(Entity) }, null) != null);
+			Check("PartEntityFactory.CreateComponent(Context, Component, Entity)",
+				partEntityFactoryType != null && partEntityFactoryCtxType != null
+				&& partEntityFactoryType.GetMethod("CreateComponent", pubStatic, null, new[] { partEntityFactoryCtxType, typeof(Component), typeof(Entity) }, null) != null);
+			Check("PartEntityFactory.CreateColllider(Context, Collider, Entity)",
+				partEntityFactoryType != null && partEntityFactoryCtxType != null
+				&& partEntityFactoryType.GetMethod("CreateColllider", pubStatic, null, new[] { partEntityFactoryCtxType, typeof(UnityEngine.Collider), typeof(Entity) }, null) != null);
+			Check("PartSceneJobs.PlaceParts(PartScene, bool, NativeArray<Unit>)",
+				typeof(PartSceneJobs).GetMethod("PlaceParts", pubStatic, null, new[] { typeof(PartScene), typeof(bool), typeof(NativeArray<Schematics.Unit>) }, null) != null);
+			Check("PartSceneJobs.SaveParts(NativeList<Entity>, NativeArray<Unit>)",
+				typeof(PartSceneJobs).GetMethod("SaveParts", pubStatic, null, new[] { typeof(NativeList<Entity>), typeof(NativeArray<Schematics.Unit>) }, null) != null);
+			Check("PartPhysics.CreateCollider(UnityEngine.Collider)",
+				typeof(PartPhysics).GetMethod("CreateCollider", pubStatic, null, new[] { typeof(UnityEngine.Collider) }, null) != null);
+
+			Check("PartCreationRequest 14-arg ctor",
+				typeof(PartCreationRequest).GetConstructor(new[] { typeof(Entity), typeof(int), typeof(PartTypeInfo), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(float), typeof(float), typeof(float), typeof(float), typeof(float), typeof(int), typeof(bool) }) != null);
+			Check("PartCreationRequest 15-arg ctor",
+				typeof(PartCreationRequest).GetConstructor(new[] { typeof(Entity), typeof(int), typeof(PartTypeInfo), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(float), typeof(float), typeof(float), typeof(float), typeof(float), typeof(int), typeof(bool), typeof(int) }) != null);
+			Check("Schematics.Unit 12-arg ctor",
+				typeof(Schematics.Unit).GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(float), typeof(float), typeof(float), typeof(float), typeof(float), typeof(int) }) != null);
+			Check("Schematics.Unit 13-arg ctor",
+				typeof(Schematics.Unit).GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(float), typeof(float), typeof(float), typeof(float), typeof(float), typeof(int), typeof(int) }) != null);
+			Type pointerDataType = gameAsm.GetType("Bpsim.UI.SceneScreen+PointerData");
+			Check("SceneScreen.PointerData 7-arg ctor",
+				pointerDataType != null && pointerDataType.GetConstructor(new[] { typeof(bool), typeof(bool), typeof(bool), typeof(Vector2), typeof(Vector2), typeof(float), typeof(float) }) != null);
+
+			Check("AnvilWorld.SyncToNative(ref PhysicsWorld)",
+				typeof(AnvilWorld).GetMethod("SyncToNative", pubInst, null, new[] { typeof(PhysicsWorld).MakeByRefType() }, null) != null);
+			Check("AnvilWorld.SyncJointsToNative(ref PhysicsWorld, float)",
+				typeof(AnvilWorld).GetMethod("SyncJointsToNative", pubInst, null, new[] { typeof(PhysicsWorld).MakeByRefType(), typeof(float) }, null) != null);
+
+			if (PlayerSettings.GetScriptingBackend(BuildTargetGroup.Android) == ScriptingImplementation.Mono2x)
+			{
+				Check("Android Mono 未开启托管代码裁剪",
+					PlayerSettings.GetManagedStrippingLevel(BuildTargetGroup.Android) == ManagedStrippingLevel.Disabled);
+			}
+			if (PlayerSettings.GetScriptingBackend(BuildTargetGroup.Standalone) == ScriptingImplementation.Mono2x)
+			{
+				Check("Standalone Mono 未开启托管代码裁剪",
+					PlayerSettings.GetManagedStrippingLevel(BuildTargetGroup.Standalone) == ManagedStrippingLevel.Disabled);
+			}
+			Check("stripEngineCode 关闭", !PlayerSettings.stripEngineCode);
+		}
+
+		private static void TestSameGuidOverwrite()
+		{
+			Section("同 GUID 异目录名覆盖安装");
+			string tmp = Path.Combine(Path.GetTempPath(), "bpsim-modguid-overwrite-" + Guid.NewGuid().ToString("N"));
+			Guid sharedGuid = Guid.NewGuid();
+			string oldId = "selftest-old-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+			string newId = "selftest-new-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+			ModPackage oldInstalled = null;
+			ModPackage newInstalled = null;
+			try
+			{
+				string oldWrap = Path.Combine(tmp, "wrap1");
+				string newWrap = Path.Combine(tmp, "wrap2");
+				string oldSrc = Path.Combine(oldWrap, oldId);
+				string newSrc = Path.Combine(newWrap, newId);
+				Directory.CreateDirectory(oldSrc);
+				Directory.CreateDirectory(newSrc);
+				File.WriteAllText(Path.Combine(oldSrc, ModXml.FileName),
+					"<Mod><Name>SameGuidTest</Name><Version>1.0.0</Version><ID>" + sharedGuid + "</ID></Mod>\n", Encoding.UTF8);
+				File.WriteAllText(Path.Combine(newSrc, ModXml.FileName),
+					"<Mod><Name>SameGuidTest</Name><Version>2.0.0</Version><ID>" + sharedGuid + "</ID></Mod>\n", Encoding.UTF8);
+
+				string oldZip = Path.Combine(tmp, "old.zip");
+				string newZip = Path.Combine(tmp, "new.zip");
+				ZipFile.CreateFromDirectory(oldWrap, oldZip);
+				ZipFile.CreateFromDirectory(newWrap, newZip);
+
+				oldInstalled = ModPackageStore.InstallZip(oldZip);
+				string oldDir = oldInstalled != null ? oldInstalled.Directory : null;
+				Check("旧目录安装成功", oldInstalled != null && Directory.Exists(oldDir));
+
+				newInstalled = ModPackageStore.InstallZip(newZip);
+				Check("新目录覆盖安装成功", newInstalled != null && newInstalled.Version == "2.0.0");
+				Check("同 GUID 的旧目录已被清理", !string.IsNullOrEmpty(oldDir) && !Directory.Exists(oldDir));
+			}
+			catch (Exception ex)
+			{
+				Fail("同 GUID 异目录覆盖异常：" + ex.Message);
+			}
+			finally
+			{
+				try { if (oldInstalled != null && Directory.Exists(oldInstalled.Directory)) ModPackageStore.Uninstall(oldInstalled); } catch { }
+				try { if (newInstalled != null && Directory.Exists(newInstalled.Directory)) ModPackageStore.Uninstall(newInstalled); } catch { }
+				try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
 			}
 		}
 

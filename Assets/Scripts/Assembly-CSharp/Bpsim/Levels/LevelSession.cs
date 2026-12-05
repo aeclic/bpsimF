@@ -177,7 +177,12 @@ namespace Bpsim.Levels
 		/// true = 把读入的蓝图放进「超平坦」空白场景（与「加载存档」看到的一致）。
 		/// 关卡自带的初始载具传 false，继续用关卡自己的地形。
 		/// </param>
-		public static bool LoadSceneFile(string path, SchematicsFormat format, out string error, bool flatGround = true)
+		public static bool LoadSceneFile(string path, SchematicsFormat format, out string error)
+		{
+			return LoadSceneFile(path, format, out error, flatGround: true);
+		}
+
+		public static bool LoadSceneFile(string path, SchematicsFormat format, out string error, bool flatGround)
 		{
 			error = null;
 			PartManager partManager = PartManager.Instance;

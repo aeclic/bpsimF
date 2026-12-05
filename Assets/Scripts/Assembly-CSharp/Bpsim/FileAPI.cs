@@ -51,7 +51,12 @@ namespace Bpsim
 #endif
 		}
 
-		public static UniTask<string> CreateFile(string initialDirectory, string fileName = "")
+		public static UniTask<string> CreateFile(string initialDirectory)
+		{
+			return CreateFile(initialDirectory, "");
+		}
+
+		public static UniTask<string> CreateFile(string initialDirectory, string fileName)
 		{
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
 			return UniTask.FromResult(CreateFileWindows(initialDirectory, fileName));

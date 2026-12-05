@@ -56,7 +56,12 @@ namespace Bpsim.Parts.Simulation
 		}
 
 		/// <summary>Create a leaf collider with its authored material, before compound construction.</summary>
-		public static BlobAssetReference<Collider> CreateCollider(UnityEngine.Collider source, bool hingeHalf = false)
+		public static BlobAssetReference<Collider> CreateCollider(UnityEngine.Collider source)
+		{
+			return CreateCollider(source, hingeHalf: false);
+		}
+
+		public static BlobAssetReference<Collider> CreateCollider(UnityEngine.Collider source, bool hingeHalf)
 		{
 			Material material = ConvertMaterial(hingeHalf ? BpirPhysicsMaterials.HingePlate : source.sharedMaterial);
 			if (source is UnityEngine.BoxCollider box)

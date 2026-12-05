@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -84,6 +85,13 @@ namespace Bpsim.EditorTools
                     Il2CppCompilerConfiguration.Release);
                 PlayerSettings.SetIl2CppCodeGeneration(NamedBuildTarget.Android,
                     Il2CppCodeGeneration.OptimizeSpeed);
+            }
+            else
+            {
+                // ARMv7 Mono loads external Mod DLLs at runtime via Assembly.LoadFrom; keep stripping
+                // disabled so neither Assembly-CSharp nor UnityEngine/DOTS APIs used by Mods are trimmed.
+                PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Android, ManagedStrippingLevel.Disabled);
+                PlayerSettings.stripEngineCode = false;
             }
 
             PlayerSettings.Android.minSdkVersion    = AndroidSdkVersions.AndroidApiLevel22;
@@ -248,6 +256,123 @@ namespace Bpsim.EditorTools
             using var sha = System.Security.Cryptography.SHA256.Create();
             using var stream = File.OpenRead(path);
             return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Guardrail preventing Managed Code Stripping from silently trimming UnityEngine/DOTS/Assembly-CSharp
+    /// APIs on Mono builds (Android ARMv7 and desktop Standalone), which causes external runtime-loaded Mod
+    /// DLLs to fail with MissingMethodException / TypeLoadException.
+    /// </summary>
+    internal sealed class MonoModStrippingGuard : IPreprocessBuildWithReport, IPostprocessBuildWithReport
+    {
+        public int callbackOrder => -100;
+
+        // Minimum unstripped sizes (bytes) well below full Unity 2022.2 Mono DLLs (~1331KB / 145KB / 179KB / 737KB)
+        // and well above Low-stripped sizes (~601KB / 14KB / 80KB / 73KB).
+        static readonly (string fileName, long minBytes)[] RequiredUnstrippedModules =
+        {
+            ("UnityEngine.CoreModule.dll", 900 * 1024),
+            ("UnityEngine.ParticleSystemModule.dll", 80 * 1024),
+            ("UnityEngine.IMGUIModule.dll", 120 * 1024),
+            ("Unity.Mathematics.dll", 300 * 1024),
+        };
+
+        public void OnPreprocessBuild(BuildReport report)
+        {
+            BuildTargetGroup group = report.summary.platformGroup;
+            if (PlayerSettings.GetScriptingBackend(group) != ScriptingImplementation.Mono2x)
+                return;
+
+            ManagedStrippingLevel level = PlayerSettings.GetManagedStrippingLevel(group);
+            if (level != ManagedStrippingLevel.Disabled)
+            {
+                UnityEngine.Debug.LogWarning(
+                    $"[MonoModStrippingGuard] {group} Mono build had ManagedStrippingLevel={level}; " +
+                    "forcing Disabled so external Mod DLLs keep full UnityEngine/DOTS/Assembly-CSharp APIs.");
+                PlayerSettings.SetManagedStrippingLevel(group, ManagedStrippingLevel.Disabled);
+            }
+            if (PlayerSettings.stripEngineCode)
+            {
+                UnityEngine.Debug.LogWarning(
+                    $"[MonoModStrippingGuard] {group} Mono build had stripEngineCode=true; forcing false.");
+                PlayerSettings.stripEngineCode = false;
+            }
+        }
+
+        public void OnPostprocessBuild(BuildReport report)
+        {
+            BuildTargetGroup group = report.summary.platformGroup;
+            if (PlayerSettings.GetScriptingBackend(group) != ScriptingImplementation.Mono2x)
+                return;
+
+            string output = report.summary.outputPath;
+            if (string.IsNullOrEmpty(output))
+                return;
+
+            if (report.summary.platform == BuildTarget.Android &&
+                string.Equals(Path.GetExtension(output), ".apk", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(output))
+            {
+                VerifyApkManagedModules(output);
+            }
+            else if (report.summary.platform == BuildTarget.StandaloneWindows64 ||
+                     report.summary.platform == BuildTarget.StandaloneWindows)
+            {
+                string dir = Path.GetDirectoryName(output);
+                string baseName = Path.GetFileNameWithoutExtension(output);
+                string managedDir = Path.Combine(dir ?? string.Empty, baseName + "_Data", "Managed");
+                if (Directory.Exists(managedDir))
+                    VerifyDirectoryManagedModules(managedDir);
+            }
+        }
+
+        static void VerifyApkManagedModules(string apkPath)
+        {
+            using var stream = File.OpenRead(apkPath);
+            using var apk = new ZipArchive(stream, ZipArchiveMode.Read);
+            // Only enforce if the APK actually ships Mono Managed assemblies.
+            if (apk.GetEntry("assets/bin/Data/Managed/Assembly-CSharp.dll") == null)
+                return;
+
+            var violations = new List<string>();
+            foreach (var (fileName, minBytes) in RequiredUnstrippedModules)
+            {
+                ZipArchiveEntry entry = apk.GetEntry("assets/bin/Data/Managed/" + fileName);
+                if (entry == null)
+                    violations.Add($"{fileName} (missing)");
+                else if (entry.Length < minBytes)
+                    violations.Add($"{fileName} ({entry.Length / 1024}KB < {minBytes / 1024}KB)");
+            }
+            if (violations.Count > 0)
+            {
+                throw new BuildFailedException(
+                    $"Mono APK {apkPath} appears to have stripped Managed assemblies ({string.Join(", ", violations)}). " +
+                    "External Mod DLLs require ManagedStrippingLevel.Disabled.");
+            }
+        }
+
+        static void VerifyDirectoryManagedModules(string managedDir)
+        {
+            var violations = new List<string>();
+            foreach (var (fileName, minBytes) in RequiredUnstrippedModules)
+            {
+                string path = Path.Combine(managedDir, fileName);
+                if (!File.Exists(path))
+                    violations.Add($"{fileName} (missing)");
+                else
+                {
+                    long len = new FileInfo(path).Length;
+                    if (len < minBytes)
+                        violations.Add($"{fileName} ({len / 1024}KB < {minBytes / 1024}KB)");
+                }
+            }
+            if (violations.Count > 0)
+            {
+                throw new BuildFailedException(
+                    $"Mono player {managedDir} appears to have stripped Managed assemblies ({string.Join(", ", violations)}). " +
+                    "External Mod DLLs require ManagedStrippingLevel.Disabled.");
+            }
         }
     }
 }

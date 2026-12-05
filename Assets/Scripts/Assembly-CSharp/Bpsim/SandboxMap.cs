@@ -110,6 +110,11 @@ namespace Bpsim
 			}
 		}
 
+		/// <summary>兼容旧外置 Mod 的二进制调用（网格由 Bpsim/SandboxGround 着色器绘制）。</summary>
+		public static void SetGridVisible(bool visible)
+		{
+		}
+
 		/// <summary>域重载 / 退出 Play Mode 后清理静态状态。</summary>
 		public static void ResetStatics()
 		{

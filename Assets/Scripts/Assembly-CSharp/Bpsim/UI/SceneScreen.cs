@@ -44,6 +44,11 @@ namespace Bpsim.UI
 			{
 			}
 
+			public PointerData(bool pressed, bool secondaryPressed, bool middlePressed, Vector2 point, Vector2 delta, float scroll, float time)
+				: this(pressed, secondaryPressed, middlePressed, point, delta, scroll, time, isTouch: false, isCanceled: false)
+			{
+			}
+
 			public PointerData(bool pressed, bool secondaryPressed, bool middlePressed, Vector2 point, Vector2 delta, float scroll, float time,
 				bool isTouch = false, bool isCanceled = false)
 			{

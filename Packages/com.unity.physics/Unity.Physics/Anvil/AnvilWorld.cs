@@ -449,7 +449,12 @@ namespace Bpsim.Physics.Anvil
 		/// 把当前 PhysicsWorld 的刚体集合与运动状态送进 box3d。返回被复用的动态体数量。
 		/// 必须在 box3d step 之前调用（即 BuildPhysicsWorld 之后）。
 		/// </summary>
-		public int SyncToNative(ref PhysicsWorld world, Func<Entity, AnvilCollisionTag> getCollisionTag = null)
+		public int SyncToNative(ref PhysicsWorld world)
+		{
+			return SyncToNative(ref world, getCollisionTag: null);
+		}
+
+		public int SyncToNative(ref PhysicsWorld world, Func<Entity, AnvilCollisionTag> getCollisionTag)
 		{
 			if (!m_Created) Create();
 			if (!SupportsCollisionTags) getCollisionTag = null;
@@ -1395,7 +1400,12 @@ namespace Bpsim.Physics.Anvil
 			m_JointCount = 0;
 		}
 
-		public int SyncJointsToNative(ref PhysicsWorld world, float timeStep, EntityManager? entityManager = null)
+		public int SyncJointsToNative(ref PhysicsWorld world, float timeStep)
+		{
+			return SyncJointsToNative(ref world, timeStep, entityManager: null);
+		}
+
+		public int SyncJointsToNative(ref PhysicsWorld world, float timeStep, EntityManager? entityManager)
 		{
 			if (!m_Created) Create();
 
