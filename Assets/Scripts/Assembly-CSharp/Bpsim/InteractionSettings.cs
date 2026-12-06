@@ -12,6 +12,11 @@ namespace Bpsim
 
 		private int m_targetFrameRate = 60;
 
+		private bool m_bpleStyleStartButton;
+
+		public static bool GetDefaultBpleStyleStartButton() =>
+			UnityEngine.Application.platform == UnityEngine.RuntimePlatform.Android;
+
 		public bool QuickBuild
 		{
 			get
@@ -54,6 +59,16 @@ namespace Bpsim
 			ContinuousPlacement = true;
 			MiddleButtonPan = true;
 			m_targetFrameRate = 60;
+			m_bpleStyleStartButton = GetDefaultBpleStyleStartButton();
+		}
+
+		/// <summary>
+		/// 是否在建造界面右侧额外显示 BPLE/BPRC 风格圆形开始模拟按钮（安卓端默认开启）。
+		/// </summary>
+		public bool BpleStyleStartButton
+		{
+			get => m_bpleStyleStartButton;
+			set => SetProperty(ref m_bpleStyleStartButton, value, nameof(BpleStyleStartButton));
 		}
 
 		public float LevelGridSize
@@ -114,6 +129,7 @@ namespace Bpsim
 				MiddleButtonPan = settings.MiddleButtonPan;
 				LevelGridSize = settings.LevelGridSize;
 				TargetFrameRate = settings.TargetFrameRate;
+				BpleStyleStartButton = settings.BpleStyleStartButton;
 			}
 		}
 	}

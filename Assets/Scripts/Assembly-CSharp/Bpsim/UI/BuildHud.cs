@@ -40,6 +40,28 @@ namespace Bpsim.UI
 
 		private const float PlayIconSize = 40f;
 
+		// BPLE/BPRC 风格右侧开始按钮（对应 BPRC ConstructionUI/INBuildButtonSkin 的 1080p 尺寸与位置）
+		private const float BpleStartSize = 160f;
+
+		private const float BpleStartIconSize = 116f;
+
+		private const float BpleStartOffsetX = -107f;
+
+		private const float BpleStartOffsetY = 20f;
+
+		private const float RightSidebarWidth = 450f;
+
+		// 按钮底板严格保留 BPRC INBuildButtonSkin.ButtonBaseColor 与状态色
+		private static readonly Color BpleStartBaseColor = new Color(0.24f, 0.24f, 0.6f, 0.7f);
+
+		private static readonly Color BpleStartNormalTint = new Color(1f, 1f, 1f, 0.5019608f);
+
+		private static readonly Color BpleStartHighlightedTint = new Color(0.9607843f, 0.9607843f, 0.9607843f, 1f);
+
+		private static readonly Color BpleStartPressedTint = new Color(0.78431374f, 0.78431374f, 0.78431374f, 1f);
+
+		private static readonly Color BpleStartDisabledTint = new Color(0.45f, 0.45f, 0.45f, 0.35f);
+
 		/// <summary>
 		/// 整条滑条的指针热区尺寸（细滑槽只有 6 高，热区得留够才拖得动）。
 		/// 横排：[时钟图标][百分比][滑槽]，见 <see cref="CreateSlider" />。
@@ -130,6 +152,14 @@ namespace Bpsim.UI
 
 		private Image m_playIcon;
 
+		private RectTransform m_bpleStartRect;
+
+		private Button m_bpleStartButton;
+
+		private Image m_bpleStartPlate;
+
+		private Image m_bpleStartIcon;
+
 		private RectTransform m_sliderRect;
 
 		private HudSlider m_slider;
@@ -168,6 +198,10 @@ namespace Bpsim.UI
 
 		internal Button PlayButton => m_playButton;
 
+		internal Button BpleStartButton => m_bpleStartButton;
+
+		internal RectTransform BpleStartRect => m_bpleStartRect;
+
 		internal HudSlider Slider => m_slider;
 
 		internal RectTransform SliderRect => m_sliderRect;
@@ -182,6 +216,7 @@ namespace Bpsim.UI
 			CreateCanvas();
 			m_plateSprite = FindPlateSprite();
 			CreatePlayButton();
+			CreateBpleStartButton();
 			CreateSlider();
 			CreateHint();
 			ApplyLayout(false);
@@ -222,6 +257,7 @@ namespace Bpsim.UI
 				ApplyLayout(simulating);
 			}
 			UpdatePlayAvailability(manager, simulating);
+			UpdateBpleStartButton(simulating);
 			UpdateTouchLongPress();
 			UpdateHint();
 		}
@@ -266,6 +302,7 @@ namespace Bpsim.UI
 				// 按钮没搬过来时（场景里缺模拟按钮）字典不能拿 null 当键。
 				m_hints[m_playRect] = (simulating ? "停止模拟" : "开始模拟");
 			}
+			UpdateBpleStartButton(simulating);
 			if (m_hovered != null)
 			{
 				// 提示文字可能刚被换掉（开始 ⇄ 停止），强制下一帧重刷。
@@ -333,6 +370,78 @@ namespace Bpsim.UI
 			m_playIcon = icon;
 		}
 
+		/// <summary>
+		/// BPLE/BPRC 风格右侧圆形开始模拟按钮：保留 BPRC 圆形底板与交互反馈，
+		/// 表面对号使用扁平化重绘纹理（Resources/BuildToolbar/BpleStartButton_Check）。
+		/// 仅在建造模式且设置项 <see cref="InteractionSettings.BpleStyleStartButton" /> 开启时显示。
+		/// </summary>
+		private void CreateBpleStartButton()
+		{
+			if (m_layer == null)
+			{
+				return;
+			}
+			GameObject buttonGo = new GameObject("BpleStartButton", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+			buttonGo.transform.SetParent(m_layer, false);
+			m_bpleStartRect = (RectTransform)buttonGo.transform;
+			SetAnchor(m_bpleStartRect, new Vector2(1f, 0.5f));
+			m_bpleStartRect.pivot = new Vector2(0.5f, 0.5f);
+			m_bpleStartRect.sizeDelta = new Vector2(BpleStartSize, BpleStartSize);
+			m_bpleStartRect.anchoredPosition = new Vector2(BpleStartOffsetX, BpleStartOffsetY);
+
+			m_bpleStartPlate = buttonGo.GetComponent<Image>();
+			m_bpleStartPlate.sprite = LoadIcon("BpleStartButton_Plate");
+			m_bpleStartPlate.type = Image.Type.Simple;
+			m_bpleStartPlate.preserveAspect = true;
+			m_bpleStartPlate.color = BpleStartBaseColor;
+
+			m_bpleStartButton = buttonGo.GetComponent<Button>();
+			m_bpleStartButton.targetGraphic = m_bpleStartPlate;
+			m_bpleStartButton.transition = Selectable.Transition.ColorTint;
+			ColorBlock colors = m_bpleStartButton.colors;
+			colors.normalColor = BpleStartNormalTint;
+			colors.highlightedColor = BpleStartHighlightedTint;
+			colors.pressedColor = BpleStartPressedTint;
+			colors.selectedColor = BpleStartNormalTint;
+			colors.disabledColor = BpleStartDisabledTint;
+			colors.colorMultiplier = 1f;
+			colors.fadeDuration = 0.1f;
+			m_bpleStartButton.colors = colors;
+			m_bpleStartButton.onClick.AddListener(OnPlayClicked);
+
+			RectTransform checkRect = CreateImage("Icon", m_bpleStartRect, LoadIcon("BpleStartButton_Check"), Color.white,
+				new Vector2(BpleStartIconSize, BpleStartIconSize), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero);
+			m_bpleStartIcon = checkRect.GetComponent<Image>();
+			m_bpleStartIcon.preserveAspect = true;
+			m_hints[m_bpleStartRect] = "开始模拟";
+			UpdateBpleStartButton(false);
+		}
+
+		private void UpdateBpleStartButton(bool simulating)
+		{
+			if (m_bpleStartRect == null)
+			{
+				return;
+			}
+			bool enabled = UserSettings.Instance?.InteractionSettings?.BpleStyleStartButton ?? InteractionSettings.GetDefaultBpleStyleStartButton();
+			bool shouldShow = enabled && !simulating;
+			if (m_bpleStartRect.gameObject.activeSelf != shouldShow)
+			{
+				m_bpleStartRect.gameObject.SetActive(shouldShow);
+			}
+			if (!shouldShow)
+			{
+				return;
+			}
+			bool sidebarOpen = m_root != null && m_root.RightSidebar != null && m_root.RightSidebar.HasContent;
+			float targetX = sidebarOpen ? (BpleStartOffsetX - RightSidebarWidth) : BpleStartOffsetX;
+			Vector2 pos = m_bpleStartRect.anchoredPosition;
+			if (Mathf.Abs(pos.x - targetX) > 0.1f || Mathf.Abs(pos.y - BpleStartOffsetY) > 0.1f)
+			{
+				m_bpleStartRect.anchoredPosition = new Vector2(targetX, BpleStartOffsetY);
+			}
+		}
+
 		private void OnPlayClicked()
 		{
 			PartManager manager = PartManager.Instance;
@@ -368,6 +477,10 @@ namespace Bpsim.UI
 			if (m_playButton.interactable != available)
 			{
 				m_playButton.interactable = available;
+			}
+			if (m_bpleStartButton != null && m_bpleStartButton.interactable != available)
+			{
+				m_bpleStartButton.interactable = available;
 			}
 			if (m_playPlate != null && !simulating)
 			{

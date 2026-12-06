@@ -26,16 +26,6 @@ namespace Unity.Physics.Systems
         /// <summary>   Group in which the joints belong to </summary>
         public EntityQuery JointEntityGroup;
 
-        internal EntityQuery ChangedJointDataGroup;
-        internal EntityQuery ChangedJointPairGroup;
-        internal int PrevNumDynamicBodies;
-        internal int PrevNumStaticBodies;
-        internal int PrevNumJoints;
-        internal int PrevDynamicOrderVersion;
-        internal int PrevStaticOrderVersion;
-        internal int PrevJointOrderVersion;
-        internal byte HasValidJointCache;
-
         /// <summary>
         /// The component handles. Stores the information about ECS component handles needed for
         /// generating a <see cref="PhysicsWorld"/>
@@ -166,21 +156,7 @@ namespace Unity.Physics.Systems
                 .WithAll<PhysicsConstrainedBodyPair, PhysicsJoint, PhysicsWorldIndex>();
             JointEntityGroup = state.GetEntityQuery(queryBuilder);
             JointEntityGroup.SetSharedComponentFilter(worldIndex);
-            ChangedJointDataGroup = state.GetEntityQuery(queryBuilder);
-            ChangedJointDataGroup.SetSharedComponentFilter(worldIndex);
-            ChangedJointDataGroup.SetChangedVersionFilter(ComponentType.ReadOnly<PhysicsJoint>());
-            ChangedJointPairGroup = state.GetEntityQuery(queryBuilder);
-            ChangedJointPairGroup.SetSharedComponentFilter(worldIndex);
-            ChangedJointPairGroup.SetChangedVersionFilter(ComponentType.ReadOnly<PhysicsConstrainedBodyPair>());
             queryBuilder.Dispose();
-
-            PrevNumDynamicBodies = -1;
-            PrevNumStaticBodies = -1;
-            PrevNumJoints = -1;
-            PrevDynamicOrderVersion = 0;
-            PrevStaticOrderVersion = 0;
-            PrevJointOrderVersion = 0;
-            HasValidJointCache = 0;
 
             ComponentHandles = new PhysicsWorldComponentHandles(ref state);
         }

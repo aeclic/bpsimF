@@ -717,7 +717,12 @@ namespace Bpsim.Parts.Simulation
 			Entity entity = entityManager.CreateEntity();
 			PhysicsStep componentData = PhysicsStep.Default;
 			componentData.SimulationType = simulationSettings.SimulationType;
-			if (hasHingePlates && componentData.SimulationType == SimulationType.AnvilPhysics && !AnvilWorld.SupportsCollisionTags)
+			if (componentData.SimulationType == SimulationType.AnvilPhysics && !AnvilWorld.IsAvailable)
+			{
+				componentData.SimulationType = SimulationType.HavokPhysics;
+				Debug.Log("[PartSimulation] 当前平台缺少 Anvil (box3d) 原生库，已自动回退到 Havok。");
+			}
+			else if (hasHingePlates && componentData.SimulationType == SimulationType.AnvilPhysics && !AnvilWorld.SupportsCollisionTags)
 			{
 				componentData.SimulationType = SimulationType.HavokPhysics;
 				Debug.Log("[PartSimulation] 当前 Anvil 插件缺少履带碰撞过滤支持，本次使用 Havok。");

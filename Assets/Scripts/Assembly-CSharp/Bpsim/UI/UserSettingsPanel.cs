@@ -354,6 +354,7 @@ namespace Bpsim.UI
 					"ContinuousPlacement" => "长按连续放置",
 					"LevelGridSize" => "关卡网格大小（0.25–4，重载关卡生效）",
 					"TargetFrameRate" => "帧率上限（0 = 不设限制）",
+					"BpleStyleStartButton" => "BPLE 风格开始按钮（建造界面右侧）",
 					"BpleLightSystem" => "BPLE 实体光（光柱 / 光盾 / 光箱）",
 					"BpleSpecialUmbrellas" => "BPLE 特殊雨伞功能",
 					"StableHingePlate" => "稳定化铰链板",
@@ -1256,20 +1257,14 @@ namespace Bpsim.UI
 		private void OnDestroy()
 		{
 			UiTheme.Changed -= OnThemeChanged;
-			m_simulationSettingsProxy.Source.Unregister();
-			m_simulationSettingsProxy.Unregister();
-			if (m_buttonSettingsProxy != null)
-			{
-				// 只解绑设置面板自身代理，保留 PartButtonList 对 ButtonSettings 的 PropertyChanged 订阅。
-				m_buttonSettingsProxy.Unregister();
-			}
+			m_simulationSettingsProxy?.Unregister();
+			m_buttonSettingsProxy?.Unregister();
 			if (m_interactionSettingsProxy != null)
 			{
 				InteractionSettings interactionSettings = m_interactionSettingsProxy.Source;
 				if (interactionSettings != null)
 				{
 					interactionSettings.PropertyChanged -= OnInteractionSettingChanged;
-					interactionSettings.Unregister();
 				}
 				m_interactionSettingsProxy.Unregister();
 			}
@@ -1282,12 +1277,7 @@ namespace Bpsim.UI
 				}
 				m_backgroundProxy.Unregister();
 			}
-			if (m_debugConsoleProxy != null)
-			{
-				// 只解绑这一行控件与属性的双向绑定；不能 Unregister() 整个 DebugConsoleSettings，
-				// 那会顺手清掉 DebugConsoleHost 的 PropertyChanged 订阅，之后开关就再也不生效了。
-				m_debugConsoleProxy.Unregister();
-			}
+			m_debugConsoleProxy?.Unregister();
 			UserSettings.Save();
 		}
 	}

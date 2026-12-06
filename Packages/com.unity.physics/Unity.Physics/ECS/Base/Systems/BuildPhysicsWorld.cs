@@ -159,8 +159,8 @@ namespace Unity.Physics.Systems
             }
 
             bool buildBroadphase = !(stepComponent.SimulationType == SimulationType.AnvilPhysics
-                && Bpsim.Physics.Anvil.AnvilStepSystem.ShouldSkipUnityBroadphase);
-            state.Dependency = PhysicsWorldBuilder.SchedulePhysicsWorldBuild(ref state, ref buildPhysicsData.PhysicsData, state.Dependency,
+                && Bpsim.Physics.Anvil.AnvilBroadphaseControl.ShouldSkipUnityBroadphase);
+            state.Dependency = PhysicsWorldBuilder.SchedulePhysicsWorldBuildInternal(ref state, ref buildPhysicsData.PhysicsData, state.Dependency,
                 timeStep, stepComponent.MultiThreaded > 0, stepComponent.Gravity, state.LastSystemVersion, buildBroadphase);
 
 #if UNITY_EDITOR && ENABLE_CLOUD_SERVICES_ANALYTICS

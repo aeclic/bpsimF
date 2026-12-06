@@ -13,6 +13,7 @@
 using System;
 using System.Diagnostics;
 using Unity.Burst;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Physics;
@@ -20,6 +21,24 @@ using Unity.Physics.Systems;
 
 namespace Bpsim.Physics.Anvil
 {
+	/// <summary>
+	/// Burst-safe unmanaged flag controlling whether <c>BuildPhysicsWorld</c> skips Unity's broadphase
+	/// when Anvil is active. Defaults to 0 (do NOT skip) and is only set to 1 by <see cref="AnvilStepSystem"/>
+	/// after confirming <see cref="AnvilWorld.IsAvailable"/> is true and <see cref="AnvilStepSystem.SyncBroadphaseTree"/> is false.
+	/// </summary>
+	internal struct AnvilBroadphaseControl
+	{
+		private struct SkipFlagKey { }
+		private static readonly SharedStatic<int> s_SkipUnityBroadphase = SharedStatic<int>.GetOrCreate<SkipFlagKey>();
+
+		internal static bool ShouldSkipUnityBroadphase => s_SkipUnityBroadphase.Data != 0;
+
+		internal static void UpdateFlag(bool anvilAvailable, bool syncUnityTree)
+		{
+			s_SkipUnityBroadphase.Data = (anvilAvailable && !syncUnityTree) ? 1 : 0;
+		}
+	}
+
 	/// <summary>
 	/// 挂 Anvil 后端的单步驱动系统。仅在 <c>PhysicsStep.SimulationType == AnvilPhysics</c> 时执行。
 	/// </summary>
@@ -81,15 +100,17 @@ namespace Bpsim.Physics.Anvil
 		/// 是 Anvil 后端在 bpsim 里的主要固定开销，所以做成可关：
 		/// 关掉后射线查询会读到上一步的位姿（对打点类玩法足够），省下这段时间。
 		/// </remarks>
-		private static readonly SharedStatic<int> s_SyncBroadphaseTree = SharedStatic<int>.GetOrCreate<AnvilStepSystem>();
+		private static bool s_SyncBroadphaseTree;
 
 		public static bool SyncBroadphaseTree
 		{
-			get => s_SyncBroadphaseTree.Data != 0;
-			set => s_SyncBroadphaseTree.Data = value ? 1 : 0;
+			get => s_SyncBroadphaseTree;
+			set
+			{
+				s_SyncBroadphaseTree = value;
+				AnvilBroadphaseControl.UpdateFlag(AnvilWorld.IsAvailable, s_SyncBroadphaseTree);
+			}
 		}
-
-		internal static bool ShouldSkipUnityBroadphase => s_SyncBroadphaseTree.Data == 0;
 
 		/// <summary>
 		/// box3d 求解线程数。0 = 自动：8 核以上 4，4 核以上 2，否则 1。
@@ -112,13 +133,16 @@ namespace Bpsim.Physics.Anvil
 		/// <summary>缓存 PhysicsStep 查询，避免每帧 CreateEntityQuery 的托管分配。</summary>
 		EntityQuery m_StepQuery;
 		EntityQuery m_JointsQuery;
-		EntityQuery m_ChangedJointsQuery;
+		ComponentTypeHandle<PhysicsJoint> m_JointTypeHandle;
+		ComponentTypeHandle<PhysicsConstrainedBodyPair> m_PairTypeHandle;
 		int m_LastJointOrderVersion = -1;
+		int m_LastJointCount = -1;
 
 		protected override void OnCreate()
 		{
 			Active = false;
 			StepCount = 0;
+			AnvilBroadphaseControl.UpdateFlag(AnvilWorld.IsAvailable, s_SyncBroadphaseTree);
 			if (WorkerCount <= 0)
 			{
 				int cores = UnityEngine.SystemInfo.processorCount;
@@ -126,8 +150,8 @@ namespace Bpsim.Physics.Anvil
 			}
 			m_StepQuery = GetEntityQuery(ComponentType.ReadOnly<PhysicsStep>());
 			m_JointsQuery = GetEntityQuery(ComponentType.ReadOnly<PhysicsJoint>(), ComponentType.ReadOnly<PhysicsConstrainedBodyPair>());
-			m_ChangedJointsQuery = GetEntityQuery(ComponentType.ReadOnly<PhysicsJoint>(), ComponentType.ReadOnly<PhysicsConstrainedBodyPair>());
-			m_ChangedJointsQuery.SetChangedVersionFilter(new[] { ComponentType.ReadOnly<PhysicsJoint>(), ComponentType.ReadOnly<PhysicsConstrainedBodyPair>() });
+			m_JointTypeHandle = GetComponentTypeHandle<PhysicsJoint>(isReadOnly: true);
+			m_PairTypeHandle = GetComponentTypeHandle<PhysicsConstrainedBodyPair>(isReadOnly: true);
 		}
 
 		protected override void OnDestroy()
@@ -137,6 +161,7 @@ namespace Bpsim.Physics.Anvil
 			Active = false;
 			LastProfile = default;
 			m_LastJointOrderVersion = -1;
+			m_LastJointCount = -1;
 		}
 
 		protected override void OnUpdate()
@@ -195,6 +220,7 @@ namespace Bpsim.Physics.Anvil
 				Anvil = null;
 				LastProfile = default;
 				m_LastJointOrderVersion = -1;
+				m_LastJointCount = -1;
 				m_LastCollisionTagsVersion = -1;
 				m_LastCollisionTagProvider = null;
 				return;
@@ -224,9 +250,15 @@ namespace Bpsim.Physics.Anvil
 				m_LastCollisionTagsVersion = tagVer;
 			}
 			Anvil.SyncToNative(ref physicsWorld, tagProvider, collisionTagsUnchanged);
+			int jointCount = m_JointsQuery.CalculateEntityCount();
 			int jointOrder = m_JointsQuery.GetCombinedComponentOrderVersion();
-			bool ecsJointsUnchanged = m_LastJointOrderVersion != -1 && jointOrder == m_LastJointOrderVersion && m_ChangedJointsQuery.IsEmpty;
+			bool ecsJointsUnchanged = m_LastJointOrderVersion != -1
+				&& jointCount == m_LastJointCount
+				&& jointCount == physicsWorld.NumJoints
+				&& jointOrder == m_LastJointOrderVersion
+				&& !AnyJointChunkChanged();
 			m_LastJointOrderVersion = jointOrder;
+			m_LastJointCount = jointCount;
 			Anvil.SyncJointsToNative(ref physicsWorld, timeStep, EntityManager, ecsJointsUnchanged);
 			long t1 = Stopwatch.GetTimestamp();
 			LastProfile = Anvil.Step(timeStep);
@@ -246,6 +278,23 @@ namespace Bpsim.Physics.Anvil
 			LastSyncFromMs = Elapsed(t2, t3);
 			LastTreeMs = Elapsed(t3, t4);
 			StepCount++;
+		}
+
+		private bool AnyJointChunkChanged()
+		{
+			m_JointTypeHandle.Update(ref CheckedStateRef);
+			m_PairTypeHandle.Update(ref CheckedStateRef);
+			uint lastVersion = LastSystemVersion;
+			using var chunks = m_JointsQuery.ToArchetypeChunkArray(Allocator.Temp);
+			for (int i = 0; i < chunks.Length; i++)
+			{
+				ArchetypeChunk chunk = chunks[i];
+				if (chunk.DidChange(ref m_JointTypeHandle, lastVersion) || chunk.DidChange(ref m_PairTypeHandle, lastVersion))
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 
 		/// <summary>用 box3d 自己的 broadphase 做射线；未挂 Anvil 后端时返回 false。</summary>

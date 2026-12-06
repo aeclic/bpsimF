@@ -460,7 +460,9 @@ namespace Bpsim.Physics.Anvil
 			array = next;
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		struct ScanDynamicBodiesJob : IJobParallelFor
 		{
 			[NativeDisableUnsafePtrRestriction] public RigidBody* DynamicBodies;
@@ -509,7 +511,9 @@ namespace Bpsim.Physics.Anvil
 			}
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		struct FillDampingFactorsJob : IJobParallelFor
 		{
 			[NativeDisableUnsafePtrRestriction] public MotionData* MotionDatas;
@@ -525,7 +529,9 @@ namespace Bpsim.Physics.Anvil
 			}
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		struct WriteBackDynamicBodiesJob : IJobParallelFor
 		{
 			[NativeDisableUnsafePtrRestriction] public b3WorldTransform* Transforms;
@@ -2212,7 +2218,9 @@ namespace Bpsim.Physics.Anvil
 			return staticBodies[staticIndex];
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		struct CollectJointEventsJob : IJobParallelFor
 		{
 			[NativeDisableUnsafePtrRestriction] public b3JointId* JointIds;

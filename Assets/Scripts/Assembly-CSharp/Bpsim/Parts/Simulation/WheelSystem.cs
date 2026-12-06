@@ -56,7 +56,9 @@ namespace Bpsim.Parts.Simulation
 			public int ContactCount;
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		private struct CollectContactsJob : ICollisionEventsJob
 		{
 			[ReadOnly] public ComponentLookup<Wheel> Wheels;
@@ -142,7 +144,9 @@ namespace Bpsim.Parts.Simulation
 			}
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		private struct WheelRaycastJob : IJobParallelFor
 		{
 			[ReadOnly] public CollisionWorld CollisionWorld;

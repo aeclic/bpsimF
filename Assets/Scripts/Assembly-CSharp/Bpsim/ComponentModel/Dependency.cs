@@ -43,7 +43,7 @@ namespace Bpsim.ComponentModel
 
 		public void Clear()
 		{
-			m_subscribers.Clear();
+			m_subscribers = ImmutableArray<Action>.Empty;
 		}
 	}
 }

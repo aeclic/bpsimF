@@ -220,6 +220,8 @@ namespace Bpsim.Parts.Simulation
 
 		private ComponentTypeHandle<PartJointInfo> __Bpsim_Parts_Simulation_PartJointInfo_RW_ComponentTypeHandle;
 
+		private ComponentTypeHandle<PartJointInfo> __Bpsim_Parts_Simulation_PartJointInfo_RO_ComponentTypeHandle;
+
 		private ComponentTypeHandle<PhysicsConstrainedBodyPair> __Unity_Physics_PhysicsConstrainedBodyPair_RO_ComponentTypeHandle;
 
 		private ComponentLookup<PhysicsConstrainedBodyPair> __Unity_Physics_PhysicsConstrainedBodyPair_RO_ComponentLookup;
@@ -242,9 +244,9 @@ namespace Bpsim.Parts.Simulation
 
 		private EntityQuery __query_125383276_1;
 
-		private EntityQuery __query_changed_joints;
-
 		private NativeList<Entity> m_anvilBrokenJoints;
+
+		private PartSimulator m_lastSimulator;
 
 		[Preserve]
 		protected override void OnCreate()
@@ -275,10 +277,17 @@ namespace Bpsim.Parts.Simulation
 			}
 			if (PartManager.Instance.IsSimulating)
 			{
-				// Fast steady-state check: only scan PartJointInfo chunks when a joint was created or modified.
-				// The ReadOnly change-filtered query never bumps write versions, so on steady-state frames
-				// (e.g. 192k joints in large saves) we skip iterating all joints every fixed step.
-				bool hasChangedJoints = !__query_changed_joints.IsEmpty;
+				PartSimulator currentSimulator = PartManager.Instance.PartSimulator;
+				Reference<PartSimulatorUnmanaged> unmanagedRef = currentSimulator.UnmanagedRef;
+				bool simulatorChanged = !ReferenceEquals(currentSimulator, m_lastSimulator);
+				m_lastSimulator = currentSimulator;
+
+				// Fast steady-state check without SetChangedVersionFilter (which can alias EntityQuery handles).
+				// Always scan on new simulation session, when Simulator.Joints is empty while ECS joints exist,
+				// or when any PartJointInfo chunk changed since LastSystemVersion.
+				bool hasChangedJoints = simulatorChanged
+					|| (unmanagedRef.Value.Joints.Length == 0 && !__query_125383276_0.IsEmptyIgnoreFilter)
+					|| AnyJointChunkChanged();
 				bool anvilActive = Bpsim.Physics.Anvil.AnvilStepSystem.Active;
 				int anvilBreakCount = 0;
 				if (anvilActive)
@@ -291,7 +300,6 @@ namespace Bpsim.Parts.Simulation
 				}
 				JobHandle dependency = base.Dependency;
 				NativeReference<bool> dirty = new NativeReference<bool>(Allocator.TempJob);
-				Reference<PartSimulatorUnmanaged> unmanagedRef = PartManager.Instance.PartSimulator.UnmanagedRef;
 				dependency = UpdateJoints(dependency, dirty, hasChangedJoints, anvilActive, anvilBreakCount);
 				__Bpsim_Parts_PartExtensionComponent_RO_ComponentLookup.Update(ref base.CheckedStateRef);
 				__Bpsim_Parts_PartConnectedComponent_RW_ComponentLookup.Update(ref base.CheckedStateRef);
@@ -412,20 +420,6 @@ namespace Bpsim.Parts.Simulation
 				Absent = new ComponentType[0],
 				Options = EntityQueryOptions.Default
 			});
-			__query_changed_joints = state.GetEntityQuery(new EntityQueryDesc
-			{
-				All = new ComponentType[2]
-				{
-					ComponentType.ReadOnly<PhysicsConstrainedBodyPair>(),
-					ComponentType.ReadOnly<PartJointInfo>()
-				},
-				Any = new ComponentType[0],
-				None = new ComponentType[0],
-				Disabled = new ComponentType[0],
-				Absent = new ComponentType[0],
-				Options = EntityQueryOptions.Default
-			});
-			__query_changed_joints.SetChangedVersionFilter(ComponentType.ReadOnly<PartJointInfo>());
 			__query_125383276_1 = state.GetEntityQuery(new EntityQueryDesc
 			{
 				All = new ComponentType[1] { ComponentType.ReadOnly<SimulationSingleton>() },
@@ -437,6 +431,7 @@ namespace Bpsim.Parts.Simulation
 			});
 			__Unity_Entities_Entity_TypeHandle = state.GetEntityTypeHandle();
 			__Bpsim_Parts_Simulation_PartJointInfo_RW_ComponentTypeHandle = state.GetComponentTypeHandle<PartJointInfo>();
+			__Bpsim_Parts_Simulation_PartJointInfo_RO_ComponentTypeHandle = state.GetComponentTypeHandle<PartJointInfo>(isReadOnly: true);
 			__Unity_Physics_PhysicsConstrainedBodyPair_RO_ComponentTypeHandle = state.GetComponentTypeHandle<PhysicsConstrainedBodyPair>(isReadOnly: true);
 			__Unity_Physics_PhysicsConstrainedBodyPair_RO_ComponentLookup = state.GetComponentLookup<PhysicsConstrainedBodyPair>(isReadOnly: true);
 			__Bpsim_Parts_PartConnectedComponent_RW_ComponentLookup = state.GetComponentLookup<PartConnectedComponent>();
@@ -450,6 +445,21 @@ namespace Bpsim.Parts.Simulation
 			__Bpsim_Parts_Simulation_PartIsolatedCollider_RO_ComponentLookup = state.GetComponentLookup<PartIsolatedCollider>(isReadOnly: true);
 			__Bpsim_Parts_MotorWheelRotorMember_RO_ComponentLookup = state.GetComponentLookup<MotorWheelRotorMember>(isReadOnly: true);
 			__Bpsim_Parts_MotorWheelRotorVehicleMember_RO_ComponentLookup = state.GetComponentLookup<MotorWheelRotorVehicleMember>(isReadOnly: true);
+		}
+
+		private bool AnyJointChunkChanged()
+		{
+			__Bpsim_Parts_Simulation_PartJointInfo_RO_ComponentTypeHandle.Update(ref base.CheckedStateRef);
+			uint lastVersion = base.LastSystemVersion;
+			using var chunks = __query_125383276_0.ToArchetypeChunkArray(Allocator.Temp);
+			for (int i = 0; i < chunks.Length; i++)
+			{
+				if (chunks[i].DidChange(ref __Bpsim_Parts_Simulation_PartJointInfo_RO_ComponentTypeHandle, lastVersion))
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 
 		protected override void OnCreateForCompiler()

@@ -37,12 +37,18 @@ namespace Bpsim.ComponentModel
 		{
 			property.Bind(delegate
 			{
-				toggle.isOn = property.Value;
+				if (toggle != null)
+				{
+					toggle.isOn = property.Value;
+				}
 			});
 			toggle.onValueChanged.AddListener(delegate(bool value)
 			{
 				property.Value = value;
-				toggle.isOn = property.Value;
+				if (toggle != null)
+				{
+					toggle.isOn = property.Value;
+				}
 			});
 		}
 
@@ -50,12 +56,18 @@ namespace Bpsim.ComponentModel
 		{
 			property.Bind(delegate
 			{
-				toggleSwitch.IsOn = property.Value;
+				if (toggleSwitch != null)
+				{
+					toggleSwitch.IsOn = property.Value;
+				}
 			});
 			toggleSwitch.OnValueChanged.AddListener(delegate(bool value)
 			{
 				property.Value = value;
-				toggleSwitch.IsOn = property.Value;
+				if (toggleSwitch != null)
+				{
+					toggleSwitch.IsOn = property.Value;
+				}
 			});
 		}
 
@@ -63,12 +75,18 @@ namespace Bpsim.ComponentModel
 		{
 			property.Bind(delegate
 			{
-				dropdown.value = property.Value;
+				if (dropdown != null)
+				{
+					dropdown.value = property.Value;
+				}
 			});
 			dropdown.onValueChanged.AddListener(delegate(int value)
 			{
 				property.Value = value;
-				dropdown.value = property.Value;
+				if (dropdown != null)
+				{
+					dropdown.value = property.Value;
+				}
 			});
 		}
 
@@ -76,12 +94,18 @@ namespace Bpsim.ComponentModel
 		{
 			property.Bind(delegate
 			{
-				dropdown.value = (int)(object)property.Value;
+				if (dropdown != null)
+				{
+					dropdown.value = (int)(object)property.Value;
+				}
 			});
 			dropdown.onValueChanged.AddListener(delegate(int value)
 			{
 				property.Value = (T)(object)value;
-				dropdown.value = (int)(object)property.Value;
+				if (dropdown != null)
+				{
+					dropdown.value = (int)(object)property.Value;
+				}
 			});
 		}
 
@@ -94,7 +118,10 @@ namespace Bpsim.ComponentModel
 		{
 			property.Bind(delegate
 			{
-				target.text = parser.Write(property.Value, CultureInfo.InvariantCulture);
+				if (target != null)
+				{
+					target.text = parser.Write(property.Value, CultureInfo.InvariantCulture);
+				}
 			});
 			target.onEndEdit.AddListener(delegate(string text)
 			{
@@ -102,7 +129,10 @@ namespace Bpsim.ComponentModel
 				{
 					property.Value = result;
 				}
-				target.text = parser.Write(property.Value, CultureInfo.InvariantCulture);
+				if (target != null)
+				{
+					target.text = parser.Write(property.Value, CultureInfo.InvariantCulture);
+				}
 			});
 		}
 
@@ -110,7 +140,10 @@ namespace Bpsim.ComponentModel
 		{
 			property.Bind(delegate
 			{
-				target.text = parser.Write(getter(property.Value), CultureInfo.InvariantCulture);
+				if (target != null)
+				{
+					target.text = parser.Write(getter(property.Value), CultureInfo.InvariantCulture);
+				}
 			});
 			target.onEndEdit.AddListener(delegate(string text)
 			{
@@ -118,7 +151,10 @@ namespace Bpsim.ComponentModel
 				{
 					property.Value = setter(property.Value, result);
 				}
-				target.text = parser.Write(getter(property.Value), CultureInfo.InvariantCulture);
+				if (target != null)
+				{
+					target.text = parser.Write(getter(property.Value), CultureInfo.InvariantCulture);
+				}
 			});
 		}
 	}

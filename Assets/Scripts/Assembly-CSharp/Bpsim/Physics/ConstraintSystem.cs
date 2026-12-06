@@ -151,8 +151,12 @@ namespace Bpsim.Physics
 				__massTypeHandle = __Unity_Physics_PhysicsMass_RO_ComponentTypeHandle,
 				__constraintTypeHandle = __Bpsim_Physics_Constraint2D_RO_ComponentTypeHandle
 			};
-			// Per-entity independent projection onto the 2D XY plane: safe and faster in parallel.
+#if UNITY_ANDROID && !UNITY_EDITOR
+			base.Dependency = InternalCompilerInterface.JobChunkInterface.Schedule(jobData, __query_1824520476_0, base.Dependency);
+#else
+			// Per-entity independent projection onto the 2D XY plane: safe and faster in parallel on desktop.
 			base.Dependency = InternalCompilerInterface.JobChunkInterface.ScheduleParallel(jobData, __query_1824520476_0, base.Dependency);
+#endif
 		}
 
 		private void __AssignHandlesImpl(ref SystemState state)

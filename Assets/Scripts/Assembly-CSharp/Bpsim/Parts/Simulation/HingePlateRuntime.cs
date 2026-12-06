@@ -233,9 +233,9 @@ namespace Bpsim.Parts.Simulation
 		private ComponentLookup<HingePlateCollisionNetwork> m_Networks;
 		private ComponentLookup<PartBuildLayer> m_Layers;
 		private EntityQuery m_NetworksQuery;
-		private EntityQuery m_ChangedNetworksQuery;
 		private EntityQuery m_LayersQuery;
-		private EntityQuery m_ChangedLayersQuery;
+		private ComponentTypeHandle<HingePlateCollisionNetwork> m_NetworkTypeHandle;
+		private ComponentTypeHandle<PartBuildLayer> m_LayerTypeHandle;
 		private int m_AnvilTagVersion = 1;
 		private int m_LastNetOrder = -1;
 		private int m_LastLayerOrder = -1;
@@ -270,11 +270,9 @@ namespace Bpsim.Parts.Simulation
 		{
 			RequireForUpdate<HingePlateCollisionNetwork>();
 			m_NetworksQuery = GetEntityQuery(ComponentType.ReadOnly<HingePlateCollisionNetwork>());
-			m_ChangedNetworksQuery = GetEntityQuery(ComponentType.ReadOnly<HingePlateCollisionNetwork>());
-			m_ChangedNetworksQuery.SetChangedVersionFilter(ComponentType.ReadOnly<HingePlateCollisionNetwork>());
 			m_LayersQuery = GetEntityQuery(ComponentType.ReadOnly<PartBuildLayer>());
-			m_ChangedLayersQuery = GetEntityQuery(ComponentType.ReadOnly<PartBuildLayer>());
-			m_ChangedLayersQuery.SetChangedVersionFilter(ComponentType.ReadOnly<PartBuildLayer>());
+			m_NetworkTypeHandle = GetComponentTypeHandle<HingePlateCollisionNetwork>(isReadOnly: true);
+			m_LayerTypeHandle = GetComponentTypeHandle<PartBuildLayer>(isReadOnly: true);
 		}
 
 		protected override void OnStartRunning()
@@ -309,7 +307,7 @@ namespace Bpsim.Parts.Simulation
 				int netOrder = m_NetworksQuery.GetCombinedComponentOrderVersion();
 				int layerOrder = m_LayersQuery.GetCombinedComponentOrderVersion();
 				if (netOrder != m_LastNetOrder || layerOrder != m_LastLayerOrder
-					|| !m_ChangedNetworksQuery.IsEmpty || !m_ChangedLayersQuery.IsEmpty)
+					|| AnyNetworkOrLayerChanged())
 				{
 					m_LastNetOrder = netOrder;
 					m_LastLayerOrder = layerOrder;
@@ -325,6 +323,28 @@ namespace Bpsim.Parts.Simulation
 				Layers = m_Layers
 			}.Schedule(
 				SystemAPI.GetSingleton<SimulationSingleton>(), ref physics.ValueRW.PhysicsWorld, Dependency);
+		}
+
+		private bool AnyNetworkOrLayerChanged()
+		{
+			m_NetworkTypeHandle.Update(ref CheckedStateRef);
+			m_LayerTypeHandle.Update(ref CheckedStateRef);
+			uint lastVersion = LastSystemVersion;
+			using (var chunks = m_NetworksQuery.ToArchetypeChunkArray(Allocator.Temp))
+			{
+				for (int i = 0; i < chunks.Length; i++)
+				{
+					if (chunks[i].DidChange(ref m_NetworkTypeHandle, lastVersion)) return true;
+				}
+			}
+			using (var chunks = m_LayersQuery.ToArchetypeChunkArray(Allocator.Temp))
+			{
+				for (int i = 0; i < chunks.Length; i++)
+				{
+					if (chunks[i].DidChange(ref m_LayerTypeHandle, lastVersion)) return true;
+				}
+			}
+			return false;
 		}
 	}
 }

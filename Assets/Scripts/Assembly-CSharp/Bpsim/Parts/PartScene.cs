@@ -264,15 +264,31 @@ namespace Bpsim.Parts
 						if (m_grid != null && m_gridRenderer != null)
 						{
 							Vector2 spriteSize = GetSpriteLocalSize(m_gridRenderer, Vector2.one);
-							m_grid.transform.position = new Vector3(Mathf.Round(position.x), Mathf.Round(position.y), m_grid.transform.position.z);
-							m_grid.transform.localScale = new Vector3((viewWidth + 4f) / spriteSize.x, (viewHeight + 4f) / spriteSize.y, 1f);
+							Vector3 nextPos = new Vector3(Mathf.Round(position.x), Mathf.Round(position.y), m_grid.transform.position.z);
+							Vector3 nextScale = new Vector3((viewWidth + 4f) / spriteSize.x, (viewHeight + 4f) / spriteSize.y, 1f);
+							if (m_grid.transform.position != nextPos)
+							{
+								m_grid.transform.position = nextPos;
+							}
+							if (m_grid.transform.localScale != nextScale)
+							{
+								m_grid.transform.localScale = nextScale;
+							}
 						}
 						if (m_largeGrid != null && m_largeGridRenderer != null)
 						{
 							Vector2 spriteSize = GetSpriteLocalSize(m_largeGridRenderer, new Vector2(10f, 10f));
-							m_largeGrid.transform.position = new Vector3(Round(position.x, -0.5f, 50f), Round(position.y, -0.5f, 50f), m_largeGrid.transform.position.z);
+							Vector3 nextPos = new Vector3(Round(position.x, -0.5f, 50f), Round(position.y, -0.5f, 50f), m_largeGrid.transform.position.z);
 							// Add 60 world units margin so the 50-unit snap offset (+-25) never leaves gaps at screen edges.
-							m_largeGrid.transform.localScale = new Vector3((viewWidth + 60f) / spriteSize.x, (viewHeight + 60f) / spriteSize.y, 1f);
+							Vector3 nextScale = new Vector3((viewWidth + 60f) / spriteSize.x, (viewHeight + 60f) / spriteSize.y, 1f);
+							if (m_largeGrid.transform.position != nextPos)
+							{
+								m_largeGrid.transform.position = nextPos;
+							}
+							if (m_largeGrid.transform.localScale != nextScale)
+							{
+								m_largeGrid.transform.localScale = nextScale;
+							}
 						}
 					}
 					else
@@ -348,11 +364,19 @@ namespace Bpsim.Parts
 			bool useFlatGround = m_state != null && m_state.UseFlatGround;
 			if (m_grid != null)
 			{
-				m_grid.SetActive(gridVisible && orthographicSize < 50f);
+				bool showGrid = gridVisible && orthographicSize < 50f;
+				if (m_grid.activeSelf != showGrid)
+				{
+					m_grid.SetActive(showGrid);
+				}
 			}
 			if (m_largeGrid != null)
 			{
-				m_largeGrid.SetActive(gridVisible && (!useFlatGround || orthographicSize >= 50f));
+				bool showLargeGrid = gridVisible && (!useFlatGround || orthographicSize >= 50f);
+				if (m_largeGrid.activeSelf != showLargeGrid)
+				{
+					m_largeGrid.SetActive(showLargeGrid);
+				}
 			}
 		}
 

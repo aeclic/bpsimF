@@ -131,6 +131,10 @@ namespace Bpsim.UI
 
 		private void Set(bool value, bool sendCallback = true)
 		{
+			if (this == null)
+			{
+				return;
+			}
 			if (m_isOn != value)
 			{
 				m_isOn = value;
@@ -144,6 +148,10 @@ namespace Bpsim.UI
 
 		private void PlayEffect(bool instant)
 		{
+			if (this == null)
+			{
+				return;
+			}
 			StopAnimation();
 			if (!isActiveAndEnabled) return;
 			float target = m_isOn ? 1f : 0f;
@@ -158,7 +166,10 @@ namespace Bpsim.UI
 		private void StopAnimation()
 		{
 			if (m_animation == null) return;
-			StopCoroutine(m_animation);
+			if (this != null)
+			{
+				StopCoroutine(m_animation);
+			}
 			m_animation = null;
 		}
 

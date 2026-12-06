@@ -223,7 +223,9 @@ namespace Bpsim.Parts.Gameplay
 			public float3 Impulse;
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		private struct ScanWaveJob : IJobParallelFor
 		{
 			[ReadOnly] public NativeArray<Entity> Parts;

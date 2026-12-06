@@ -21,7 +21,9 @@ namespace Bpsim.Parts.Simulation
 			public quaternion Rotation;
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		private struct FanPropellerThrustJob : IJobChunk
 		{
 			[ReadOnly]
@@ -120,7 +122,9 @@ namespace Bpsim.Parts.Simulation
 			}
 		}
 
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		private struct ApplyBladeVisualsJob : IJobParallelFor
 		{
 			[ReadOnly]

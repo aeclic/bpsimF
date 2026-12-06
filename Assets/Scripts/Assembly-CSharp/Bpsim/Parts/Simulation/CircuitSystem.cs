@@ -45,7 +45,9 @@ namespace Bpsim.Parts.Simulation
             public byte ActivePorts;
         }
 
+#if !UNITY_ANDROID || UNITY_EDITOR
         [BurstCompile]
+#endif
         private struct BuildInterfaceGridJob : IJobParallelFor
         {
             [ReadOnly] public NativeArray<InterfacePose> Poses;
@@ -63,7 +65,9 @@ namespace Bpsim.Parts.Simulation
             }
         }
 
+#if !UNITY_ANDROID || UNITY_EDITOR
         [BurstCompile]
+#endif
         private struct FindInterfacePairsJob : IJobParallelFor
         {
             [ReadOnly] public NativeArray<InterfacePose> Poses;

@@ -620,8 +620,7 @@ namespace Bpsim.Physics.Anvil
 		static int GetBridgeVersion()
 		{
 			try { return anvil_BridgeVersion(); }
-			catch (EntryPointNotFoundException) { return 0; }
-			catch (DllNotFoundException) { return 0; }
+			catch (Exception) { return 0; }
 		}
 
 		[DllImport(Library)] static extern int anvil_BridgeVersion();

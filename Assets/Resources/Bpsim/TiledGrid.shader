@@ -61,8 +61,9 @@ Shader "Bpsim/TiledGrid"
             fixed4 frag(Varyings input) : SV_Target
             {
                 float tileSize = max(_TileSize, 1e-4);
-                float2 uv = frac((input.worldPos + _TileOffset.xy) / tileSize);
-                fixed4 c = tex2D(_MainTex, uv) * input.color;
+                float2 scaled = (input.worldPos + _TileOffset.xy) / tileSize;
+                float2 uv = frac(scaled);
+                fixed4 c = tex2Dgrad(_MainTex, uv, ddx(scaled), ddy(scaled)) * input.color;
                 c.rgb *= c.a;
                 return c;
             }

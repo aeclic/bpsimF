@@ -54,7 +54,9 @@ namespace Bpsim.Parts.Simulation
 	[UpdateInGroup(typeof(BeforePhysicsSystemGroup))]
 	internal partial class TNTVelocitySystem : SystemBase
 	{
+#if !UNITY_ANDROID || UNITY_EDITOR
 		[BurstCompile]
+#endif
 		private struct FillVelocitiesJob : IJobChunk
 		{
 			[ReadOnly] public EntityTypeHandle EntityType;

@@ -47,9 +47,9 @@ namespace Bpsim.Parts.Simulation
 				public int BracketComponent;
 			}
 
-			private static long PackCellKey(int cx, int cy)
+			private static int2 PackCellKey(int cx, int cy)
 			{
-				return ((long)cx << 32) | (uint)cy;
+				return new int2(cx, cy);
 			}
 
 			public void Execute()
@@ -111,7 +111,7 @@ namespace Bpsim.Parts.Simulation
 				if (bracketCount > 0)
 				{
 					NativeDisjointSet disjointSet = new NativeDisjointSet(bracketCount, Allocator.Temp);
-					NativeParallelMultiHashMap<long, int> bracketGrid = new NativeParallelMultiHashMap<long, int>(math.max(bracketCount * 2, 16), Allocator.Temp);
+					NativeParallelMultiHashMap<int2, int> bracketGrid = new NativeParallelMultiHashMap<int2, int>(math.max(bracketCount * 2, 16), Allocator.Temp);
 					for (int bIdx = 0; bIdx < bracketCount; bIdx++)
 					{
 						FrameNode node = frames[bracketFrameIndices[bIdx]];
@@ -125,7 +125,7 @@ namespace Bpsim.Parts.Simulation
 						{
 							int nx = node.X + (dir == 0 ? 1 : 0);
 							int ny = node.Y + (dir == 1 ? 1 : 0);
-							long key = PackCellKey(nx, ny);
+							int2 key = PackCellKey(nx, ny);
 							if (bracketGrid.TryGetFirstValue(key, out int otherBracket, out var it))
 							{
 								do
@@ -158,7 +158,7 @@ namespace Bpsim.Parts.Simulation
 				// any pair with distance <= 32 is guaranteed to lie in the same cell or one of its 8 neighbors,
 				// turning the O(N^2) all-pairs scan into O(N * localDensity) with identical pair coverage.
 				const int CellSize = 32;
-				NativeParallelMultiHashMap<long, int> spatialGrid = new NativeParallelMultiHashMap<long, int>(math.max(length * 2, 16), Allocator.Temp);
+				NativeParallelMultiHashMap<int2, int> spatialGrid = new NativeParallelMultiHashMap<int2, int>(math.max(length * 2, 16), Allocator.Temp);
 				for (int n = 0; n < length; n++)
 				{
 					FrameNode node = frames[n];
@@ -176,7 +176,7 @@ namespace Bpsim.Parts.Simulation
 					{
 						for (int oy = -1; oy <= 1; oy++)
 						{
-							long cellKey = PackCellKey(cx + ox, cy + oy);
+							int2 cellKey = PackCellKey(cx + ox, cy + oy);
 							if (!spatialGrid.TryGetFirstValue(cellKey, out int num3, out var it))
 							{
 								continue;
