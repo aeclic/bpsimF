@@ -1,0 +1,46 @@
+#pragma kernel CSMain
+
+struct InstanceData
+{
+    float4x4 objectToWorld;
+    float4 boundsSphere; // xyz = world center, w = radius
+    float4 color;
+};
+
+StructuredBuffer<InstanceData> _AllInstances;
+AppendStructuredBuffer<InstanceData> _VisibleInstances;
+
+float4 _FrustumPlanes[6];
+uint _InstanceCount;
+float _MaxDrawDistanceSq;
+float3 _CameraPosition;
+
+[numthreads(64, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    uint idx = id.x;
+    if (idx >= _InstanceCount)
+        return;
+
+    InstanceData inst = _AllInstances[idx];
+    float3 center = inst.boundsSphere.xyz;
+    float radius = inst.boundsSphere.w;
+
+    if (_MaxDrawDistanceSq > 0.0)
+    {
+        float3 delta = center - _CameraPosition;
+        if (dot(delta, delta) > _MaxDrawDistanceSq)
+            return;
+    }
+
+    [unroll]
+    for (int i = 0; i < 6; i++)
+    {
+        float4 plane = _FrustumPlanes[i];
+        float dist = dot(plane.xyz, center) + plane.w;
+        if (dist < -radius)
+            return;
+    }
+
+    _VisibleInstances.Append(inst);
+}

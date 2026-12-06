@@ -6,7 +6,7 @@ using System;
 namespace Bpsim.Parts.Circuits.Model
 {
 // Ported from the adjacent BPLE project; keep solver semantics and pooled scratch buffers.
-internal static class ElectricalSystem { public const bool EnableMultithreadCircuit = false; }
+internal static class ElectricalSystem { public const bool EnableMultithreadCircuit = true; }
 public class CircuitSimulator
 {
 	private class CircuitEquationSolver
@@ -949,6 +949,7 @@ public sealed class OptimizedCircuitSimulator : CircuitSimulator
 
 	// 多线程 worker 池
 	private OptimizedCircuitSimulator[] m_workers;
+	private readonly List<int> m_activeComponents = new List<int>(32);
 
 	public OptimizedCircuitSimulator(double deltaTime)
 		: base(deltaTime)
@@ -1030,23 +1031,46 @@ public sealed class OptimizedCircuitSimulator : CircuitSimulator
 				}
 			}
 		}
-		if (ElectricalSystem.EnableMultithreadCircuit && componentCount > 1)
+		m_activeComponents.Clear();
+		int activeTotalElements = 0;
+		for (int j = 0; j < componentCount; j++)
 		{
-			EnsureWorkers(componentCount);
-			Parallel.For(0, componentCount, delegate(int j)
+			int sz = m_componentSize[j];
+			if (sz > 1)
 			{
-				m_workers[j].SimulateCircuit(m_componentLists[j], m_elementCount);
+				m_activeComponents.Add(j);
+				activeTotalElements += sz;
+			}
+		}
+		if (ElectricalSystem.EnableMultithreadCircuit && m_activeComponents.Count > 1 && activeTotalElements >= 64)
+		{
+			int activeCount = m_activeComponents.Count;
+			EnsureWorkers(activeCount);
+			for (int k = 0; k < activeCount; k++)
+			{
+				m_workers[k].NodeCount = 0;
+				m_workers[k].UnknownCount = 0;
+			}
+			Parallel.For(0, activeCount, delegate(int k)
+			{
+				int compIdx = m_activeComponents[k];
+				m_workers[k].SimulateCircuit(m_componentLists[compIdx], m_elementCount);
 			});
-			for (int j = 0; j < componentCount; j++)
+			for (int k = 0; k < activeCount; k++)
 			{
-				m_workers[j].FlushUpdates(this);
+				NodeCount += m_workers[k].NodeCount;
+				UnknownCount += m_workers[k].UnknownCount;
+				m_workers[k].FlushUpdates(this);
 			}
 		}
 		else
 		{
 			for (int j = 0; j < componentCount; j++)
 			{
-				SimulateCircuit(m_componentLists[j], m_elementCount);
+				if (m_componentSize[j] > 1)
+				{
+					SimulateCircuit(m_componentLists[j], m_elementCount);
+				}
 			}
 			FlushUpdates(this);
 		}
@@ -1058,7 +1082,55 @@ public sealed class OptimizedCircuitSimulator : CircuitSimulator
 
 	private void SimulateCircuit(List<CircuitElement> elements, int elementCount)
 	{
-		if (elements.Count > 256)
+		int count = elements.Count;
+		if (count == 0)
+		{
+			return;
+		}
+		// Exact fast-path for isolated single-element components (no connected electrodes -> nothing to solve or emit)
+		// and sourceless ungrounded passive components (no VoltageSource / Vcc / Capacitor / Ground -> U=0, I=0, Grounded=false).
+		bool hasSourceOrGround = false;
+		bool anyConnected = false;
+		for (int i = 0; i < count; i++)
+		{
+			CircuitElement el = elements[i];
+			if (el is VoltageSource || el is Vcc || el is Capacitor || el is Ground)
+			{
+				hasSourceOrGround = true;
+				anyConnected = true;
+				break;
+			}
+			if (!anyConnected)
+			{
+				List<Electrode> els = el.Electrodes;
+				for (int e = 0; e < els.Count; e++)
+				{
+					if (els[e].IsConnected) { anyConnected = true; break; }
+				}
+			}
+		}
+		if (!anyConnected)
+		{
+			return;
+		}
+		if (!hasSourceOrGround)
+		{
+			for (int i = 0; i < count; i++)
+			{
+				CircuitElement el = elements[i];
+				List<Electrode> els = el.Electrodes;
+				for (int e = 0; e < els.Count; e++)
+				{
+					Electrode electrode = els[e];
+					if (electrode.IsConnected)
+					{
+						el.UpdateElectrode(this, new SimulationResult(el, electrode, 0.0, 0.0, isGrounded: false));
+					}
+				}
+			}
+			return;
+		}
+		if (count > 256)
 		{
 			m_sparse.Simulate(elements, this);
 			NodeCount += m_sparse.NodeCount;
@@ -1068,7 +1140,6 @@ public sealed class OptimizedCircuitSimulator : CircuitSimulator
 		ResetScratch();
 		EnsureElementMap(elementCount);
 		int nodeCount = 0;
-		int count = elements.Count;
 		for (int i = 0; i < count; i++)
 		{
 			CircuitElement element = elements[i];

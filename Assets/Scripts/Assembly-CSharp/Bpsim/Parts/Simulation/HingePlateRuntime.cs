@@ -232,6 +232,13 @@ namespace Bpsim.Parts.Simulation
 		private AnvilStepSystem m_AnvilStep;
 		private ComponentLookup<HingePlateCollisionNetwork> m_Networks;
 		private ComponentLookup<PartBuildLayer> m_Layers;
+		private EntityQuery m_NetworksQuery;
+		private EntityQuery m_ChangedNetworksQuery;
+		private EntityQuery m_LayersQuery;
+		private EntityQuery m_ChangedLayersQuery;
+		private int m_AnvilTagVersion = 1;
+		private int m_LastNetOrder = -1;
+		private int m_LastLayerOrder = -1;
 
 		private static AnvilCollisionTag ReadTag(Entity body, in ComponentLookup<HingePlateCollisionNetwork> networks,
 			in ComponentLookup<PartBuildLayer> layers)
@@ -245,6 +252,8 @@ namespace Bpsim.Parts.Simulation
 
 		private AnvilCollisionTag GetAnvilTag(Entity body) => ReadTag(body, m_Networks, m_Layers);
 
+		private int GetAnvilTagVersion() => m_AnvilTagVersion;
+
 		[BurstCompile]
 		private struct FilterPairs : IBodyPairsJob
 		{
@@ -257,13 +266,26 @@ namespace Bpsim.Parts.Simulation
 			}
 		}
 
-		protected override void OnCreate() => RequireForUpdate<HingePlateCollisionNetwork>();
+		protected override void OnCreate()
+		{
+			RequireForUpdate<HingePlateCollisionNetwork>();
+			m_NetworksQuery = GetEntityQuery(ComponentType.ReadOnly<HingePlateCollisionNetwork>());
+			m_ChangedNetworksQuery = GetEntityQuery(ComponentType.ReadOnly<HingePlateCollisionNetwork>());
+			m_ChangedNetworksQuery.SetChangedVersionFilter(ComponentType.ReadOnly<HingePlateCollisionNetwork>());
+			m_LayersQuery = GetEntityQuery(ComponentType.ReadOnly<PartBuildLayer>());
+			m_ChangedLayersQuery = GetEntityQuery(ComponentType.ReadOnly<PartBuildLayer>());
+			m_ChangedLayersQuery.SetChangedVersionFilter(ComponentType.ReadOnly<PartBuildLayer>());
+		}
 
 		protected override void OnStartRunning()
 		{
 			m_AnvilStep = World.GetExistingSystemManaged<AnvilStepSystem>();
 			if (m_AnvilStep == null) return;
+			m_AnvilTagVersion++;
+			m_LastNetOrder = -1;
+			m_LastLayerOrder = -1;
 			m_AnvilStep.GetCollisionTag = GetAnvilTag;
+			m_AnvilStep.GetCollisionTagsVersion = GetAnvilTagVersion;
 			m_AnvilStep.EnableWarmStarting = false;
 		}
 
@@ -271,6 +293,7 @@ namespace Bpsim.Parts.Simulation
 		{
 			if (m_AnvilStep == null) return;
 			m_AnvilStep.GetCollisionTag = null;
+			m_AnvilStep.GetCollisionTagsVersion = null;
 			m_AnvilStep.EnableWarmStarting = true;
 			m_AnvilStep = null;
 		}
@@ -283,6 +306,15 @@ namespace Bpsim.Parts.Simulation
 			{
 				EntityManager.CompleteDependencyBeforeRO<HingePlateCollisionNetwork>();
 				EntityManager.CompleteDependencyBeforeRO<PartBuildLayer>();
+				int netOrder = m_NetworksQuery.GetCombinedComponentOrderVersion();
+				int layerOrder = m_LayersQuery.GetCombinedComponentOrderVersion();
+				if (netOrder != m_LastNetOrder || layerOrder != m_LastLayerOrder
+					|| !m_ChangedNetworksQuery.IsEmpty || !m_ChangedLayersQuery.IsEmpty)
+				{
+					m_LastNetOrder = netOrder;
+					m_LastLayerOrder = layerOrder;
+					m_AnvilTagVersion++;
+				}
 				return;
 			}
 

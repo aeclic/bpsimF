@@ -532,7 +532,16 @@ namespace Bpsim.Parts.Gameplay
 			if (!Enabled) SetDetected(false, true, 0);
 			SyncVisual();
 		}
-		private void SyncVisual() => PartGameplayUtil.SetPointLightVisual(Part, Enabled, Full);
+		private bool m_visualSynced, m_lastVisualEnabled, m_lastVisualFull;
+		private void SyncVisual()
+		{
+			bool full = Full;
+			if (m_visualSynced && m_lastVisualEnabled == Enabled && m_lastVisualFull == full) return;
+			m_visualSynced = true;
+			m_lastVisualEnabled = Enabled;
+			m_lastVisualFull = full;
+			PartGameplayUtil.SetPointLightVisual(Part, Enabled, full);
+		}
 		public override void Tick(float dt) => SyncVisual();
 		internal void SetCollided(bool value) => m_collided = value;
 		internal void SetDetected(bool value, bool force, float dt)

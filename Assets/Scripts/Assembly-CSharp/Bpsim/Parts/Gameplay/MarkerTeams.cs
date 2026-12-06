@@ -18,6 +18,7 @@ namespace Bpsim.Parts.Gameplay
 		private static int s_lastPartCount = -1;
 		private static int s_lastJointCount = -1;
 		private static bool s_dirty = true;
+		private static bool s_hasAnyMarker;
 
 		internal static void MarkDirty()
 		{
@@ -30,6 +31,7 @@ namespace Bpsim.Parts.Gameplay
 			s_lastPartCount = -1;
 			s_lastJointCount = -1;
 			s_dirty = true;
+			s_hasAnyMarker = false;
 		}
 
 		internal static void Refresh()
@@ -38,19 +40,25 @@ namespace Bpsim.Parts.Gameplay
 			var parts = simulator.Parts;
 			int partCount = parts.Length;
 			int jointCount = simulator.Joints.Length;
-			if (!s_dirty && partCount == s_lastPartCount && jointCount == s_lastJointCount) return;
+			if (!s_dirty && partCount == s_lastPartCount && (!s_hasAnyMarker || jointCount == s_lastJointCount)) return;
 
 			Teams.Clear();
 			var em = PartGameplayUtil.Em;
+			var sys = PartManager.Instance?.System;
+			if (sys == null) return;
+			var typeLookup = sys.GetComponentLookup<PartTypeValue>(isReadOnly: true);
+			var compLookup = sys.GetComponentLookup<PartConnectedComponent>(isReadOnly: true);
+			var transformLookup = sys.GetComponentLookup<PartTransform>(isReadOnly: true);
+			var markerLookup = sys.GetComponentLookup<PartMarkerTeam>(isReadOnly: false);
 			bool previouslyTagged = false;
-			foreach (Entity part in parts)
+			for (int i = 0; i < partCount; i++)
 			{
-				if (!em.Exists(part)) continue;
-				previouslyTagged |= em.HasComponent<PartMarkerTeam>(part);
-				var info = PartGameplayUtil.TypeInfo(part);
-				if (!FactionRules.IsMarker(info)) continue;
-				int component = PartGameplayUtil.ConnectedComponent(part);
-				PartGameplayUtil.TryGetGrid(part, out _, out _, out int rotation, out _);
+				Entity part = parts[i];
+				if (!previouslyTagged && markerLookup.HasComponent(part)) previouslyTagged = true;
+				if (!typeLookup.TryGetComponent(part, out PartTypeValue ptv)) continue;
+				if (!FactionRules.IsMarker(ptv.Value)) continue;
+				int component = compLookup.TryGetComponent(part, out var cc) ? cc.Index : -1;
+				int rotation = transformLookup.TryGetComponent(part, out var pt) ? pt.Rotation : 0;
 				Teams.TryGetValue(component, out var team);
 				team.Component = component;
 				team.Teams |= FactionRules.TeamMask(rotation);
@@ -59,24 +67,35 @@ namespace Bpsim.Parts.Gameplay
 			}
 			if (Teams.Count == 0 && !previouslyTagged)
 			{
+				s_hasAnyMarker = false;
 				s_lastPartCount = partCount;
 				s_lastJointCount = jointCount;
 				s_dirty = false;
 				return;
 			}
-			foreach (Entity part in parts)
+			s_hasAnyMarker = true;
+			using (var ecb = new EntityCommandBuffer(Unity.Collections.Allocator.Temp))
 			{
-				if (!em.Exists(part)) continue;
-				int component = PartGameplayUtil.ConnectedComponent(part);
-				Teams.TryGetValue(component, out var team);
-				team.Component = component;
-				if (em.HasComponent<PartMarkerTeam>(part))
+				bool anyAdded = false;
+				for (int i = 0; i < partCount; i++)
 				{
-					PartMarkerTeam current = em.GetComponentData<PartMarkerTeam>(part);
-					if (current.Component != team.Component || current.Teams != team.Teams || current.Diagonal != team.Diagonal)
-						em.SetComponentData(part, team);
+					Entity part = parts[i];
+					if (!typeLookup.HasComponent(part)) continue;
+					int component = compLookup.TryGetComponent(part, out var cc) ? cc.Index : -1;
+					Teams.TryGetValue(component, out var team);
+					team.Component = component;
+					if (markerLookup.TryGetComponent(part, out PartMarkerTeam current))
+					{
+						if (current.Component != team.Component || current.Teams != team.Teams || current.Diagonal != team.Diagonal)
+							markerLookup[part] = team;
+					}
+					else
+					{
+						ecb.AddComponent(part, team);
+						anyAdded = true;
+					}
 				}
-				else em.AddComponentData(part, team);
+				if (anyAdded) ecb.Playback(em);
 			}
 			if (MegaStructure.Active && em.Exists(MegaStructure.Body) && parts.Length > 0)
 			{

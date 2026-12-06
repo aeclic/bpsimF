@@ -181,6 +181,17 @@ namespace Bpsim.Parts.Simulation
 
 		private ComponentLookup<PartConnectedComponent> m_connectedLookup;
 
+		private ComponentLookup<ContainedPart> m_containedLookup;
+
+		private ComponentLookup<PartTypeValue> m_partTypeLookup;
+
+		private ComponentLookup<FuelTubeLink> m_tubeLinkLookup;
+
+		private readonly System.Collections.Generic.List<JetEngineBehavior> m_jets = new System.Collections.Generic.List<JetEngineBehavior>();
+		private readonly System.Collections.Generic.List<FuelBoxBehavior> m_boxes = new System.Collections.Generic.List<FuelBoxBehavior>();
+		private bool m_behaviorsCached;
+		private PartGameplayManager m_cachedGameplay;
+
 		private int m_groupCount;
 
 		private static int s_dirty = 1;
@@ -255,6 +266,9 @@ namespace Bpsim.Parts.Simulation
 			m_consumerLookup = CheckedStateRef.GetComponentLookup<FuelConsumer>(isReadOnly: false);
 			m_containerLookup = CheckedStateRef.GetComponentLookup<FuelContainer>(isReadOnly: false);
 			m_connectedLookup = CheckedStateRef.GetComponentLookup<PartConnectedComponent>(isReadOnly: true);
+			m_containedLookup = CheckedStateRef.GetComponentLookup<ContainedPart>(isReadOnly: true);
+			m_partTypeLookup = CheckedStateRef.GetComponentLookup<PartTypeValue>(isReadOnly: true);
+			m_tubeLinkLookup = CheckedStateRef.GetComponentLookup<FuelTubeLink>(isReadOnly: true);
 			m_groupCount = 0;
 		}
 
@@ -316,8 +330,23 @@ namespace Bpsim.Parts.Simulation
 				return;
 			}
 			PartGameplayManager gameplay = PartGameplayManager.Instance;
-			for (int i = 0; i < m_members.Length; i++)
-				if (gameplay?.Find(m_members[i]) is JetEngineBehavior jet) jet.RequestFuel(deltaTime);
+			if (!m_behaviorsCached || m_cachedGameplay != gameplay)
+			{
+				m_jets.Clear();
+				m_boxes.Clear();
+				if (gameplay != null)
+				{
+					for (int i = 0; i < m_members.Length; i++)
+					{
+						PartBehavior behavior = gameplay.Find(m_members[i]);
+						if (behavior is JetEngineBehavior jet) m_jets.Add(jet);
+						else if (behavior is FuelBoxBehavior box) m_boxes.Add(box);
+					}
+					m_behaviorsCached = true;
+					m_cachedGameplay = gameplay;
+				}
+			}
+			for (int i = 0; i < m_jets.Count; i++) m_jets[i].RequestFuel(deltaTime);
 			m_consumerLookup.Update(ref CheckedStateRef);
 			m_containerLookup.Update(ref CheckedStateRef);
 			m_connectedLookup.Update(ref CheckedStateRef);
@@ -335,14 +364,9 @@ namespace Bpsim.Parts.Simulation
 			};
 			base.Dependency = job.Schedule(m_groupCount, 1, base.Dependency);
 			Dependency.Complete();
-			for (int i = 0; i < m_members.Length; i++)
-			{
-				PartBehavior behavior = gameplay?.Find(m_members[i]);
-				if (behavior is JetEngineBehavior jet) jet.ConsumeFuel(deltaTime);
-				else if (behavior is FuelBoxBehavior box) box.UpdateFuel();
-			}
-			for (int i = 0; i < m_members.Length; i++)
-				if (gameplay?.Find(m_members[i]) is JetEngineBehavior jet) jet.ApplyExhaustHeat(deltaTime);
+			for (int i = 0; i < m_jets.Count; i++) m_jets[i].ConsumeFuel(deltaTime);
+			for (int i = 0; i < m_boxes.Count; i++) m_boxes[i].UpdateFuel();
+			for (int i = 0; i < m_jets.Count; i++) m_jets[i].ApplyExhaustHeat(deltaTime);
 		}
 
 		private int m_lastPartCount = -1;
@@ -355,6 +379,7 @@ namespace Bpsim.Parts.Simulation
 		private void Rebuild(PartManager manager)
 		{
 			Dependency.Complete();
+			m_behaviorsCached = false;
 			m_memberSlots.Clear();
 			m_engineCount.Clear();
 			m_containerCount.Clear();
@@ -364,6 +389,12 @@ namespace Bpsim.Parts.Simulation
 			EntityManager em = EntityManager;
 			ref PartSimulatorUnmanaged simulator = ref manager.PartSimulator.Unmanaged;
 			em.CompleteDependencyBeforeRO<PartConnectedComponent>();
+			m_connectedLookup.Update(ref CheckedStateRef);
+			m_containedLookup.Update(ref CheckedStateRef);
+			m_partTypeLookup.Update(ref CheckedStateRef);
+			m_containerLookup.Update(ref CheckedStateRef);
+			m_consumerLookup.Update(ref CheckedStateRef);
+			m_tubeLinkLookup.Update(ref CheckedStateRef);
 			m_lastJointCount = simulator.Joints.Length;
 			NativeList<Entity> parts = simulator.Parts;
 			// 装着燃料箱的框：容器 → 被装进去的件。燃料箱自己不在网格里占格，
@@ -373,42 +404,24 @@ namespace Bpsim.Parts.Simulation
 			for (int i = 0; i < parts.Length; i++)
 			{
 				Entity part = parts[i];
-				if (!em.Exists(part) || !em.HasComponent<ContainedPart>(part))
+				if (m_containedLookup.TryGetComponent(part, out ContainedPart cp) && cp.Value != Entity.Null)
 				{
-					continue;
+					containerOf.TryAdd(cp.Value, part);
+					containedOf.TryAdd(part, cp.Value);
 				}
-				Entity contained = em.GetComponentData<ContainedPart>(part).Value;
-				if (contained != Entity.Null)
+				if (m_partTypeLookup.TryGetComponent(part, out PartTypeValue pt)
+					&& pt.Value.PartType is (PartType.Engine or PartType.EngineSmall or PartType.EngineBig)
+					&& m_connectedLookup.TryGetComponent(part, out PartConnectedComponent comp))
 				{
-					containerOf.TryAdd(contained, part);
-					containedOf.TryAdd(part, contained);
-				}
-			}
-			// 第一遍：挑出燃料部件，并统计每个焊接组件里的 Engine 数量（回油用）。
-			for (int j = 0; j < parts.Length; j++)
-			{
-				Entity part2 = parts[j];
-				if (!em.Exists(part2))
-				{
-					continue;
-				}
-				if (em.HasComponent<PartTypeValue>(part2)
-					&& em.GetComponentData<PartTypeValue>(part2).Value.PartType is (PartType.Engine or PartType.EngineSmall or PartType.EngineBig)
-					&& em.HasComponent<PartConnectedComponent>(part2))
-				{
-					int component = em.GetComponentData<PartConnectedComponent>(part2).Index;
+					int component = comp.Index;
 					m_engineCount.TryGetValue(component, out int engines);
 					m_engineCount[component] = engines + 1;
 				}
-				bool hasContainer = em.HasComponent<FuelContainer>(part2);
-				bool hasConsumer = em.HasComponent<FuelConsumer>(part2);
-				bool hasTube = em.HasComponent<FuelTubeLink>(part2);
-				if (!hasContainer && !hasConsumer && !hasTube)
+				if (m_containerLookup.HasComponent(part) || m_consumerLookup.HasComponent(part) || m_tubeLinkLookup.HasComponent(part))
 				{
-					continue;
+					m_memberSlots.TryAdd(part, m_scratchParts.Length);
+					m_scratchParts.Add(part);
 				}
-				m_memberSlots.TryAdd(part2, m_scratchParts.Length);
-				m_scratchParts.Add(part2);
 			}
 			int count = m_scratchParts.Length;
 			if (count == 0)

@@ -18,8 +18,9 @@ namespace Bpsim.Parts.Gameplay
 		internal static void Clear() => Pending.Clear();
 		internal static void Apply(Entity part, float3 impulse)
 		{
+			if (math.lengthsq(impulse) == 0f) return;
 			var em = PartGameplayUtil.Em;
-			if (!em.HasComponent<PhysicsMass>(part) || math.lengthsq(impulse) == 0f) return;
+			if (!em.HasComponent<PhysicsMass>(part)) return;
 			if (MegaStructure.Active && em.HasComponent<MegaPartOffset>(part))
 			{
 				Pending.TryGetValue(part, out float3 previous);

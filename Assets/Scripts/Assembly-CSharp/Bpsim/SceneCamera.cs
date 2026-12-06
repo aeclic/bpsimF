@@ -41,6 +41,10 @@ namespace Bpsim
 
 		public void MoveTo(Vector2 position)
 		{
+			if (!float.IsFinite(position.x) || !float.IsFinite(position.y))
+			{
+				return;
+			}
 			m_targetPoint = position;
 			m_movementVelocity = Vector2.zero;
 			base.transform.position = m_targetPoint.WithZ(base.transform.position.z);
@@ -48,6 +52,10 @@ namespace Bpsim
 
 		public void ScaleTo(float size)
 		{
+			if (!float.IsFinite(size) || size <= 0f)
+			{
+				return;
+			}
 			m_targetSize = size;
 			m_camera.orthographicSize = size;
 		}
@@ -60,6 +68,10 @@ namespace Bpsim
 		/// </summary>
 		public void ZoomTo(float size)
 		{
+			if (!float.IsFinite(size) || size <= 0f)
+			{
+				return;
+			}
 			m_targetSize = Math.Clamp(size, m_minSize, m_maxSize);
 		}
 
@@ -160,8 +172,14 @@ namespace Bpsim
 			if (flag2 || flag3)
 			{
 				Vector2 vector2 = m_camera.ScreenToWorldPoint(pointer.Point) - m_camera.ScreenToWorldPoint(previousPointer.Point);
-				m_targetPoint -= vector2;
-				m_movementVelocity = 0.5f / deltaTime * vector2 + 0.5f * m_movementVelocity;
+				if (float.IsFinite(vector2.x) && float.IsFinite(vector2.y))
+				{
+					m_targetPoint -= vector2;
+					if (deltaTime > 0.0001f)
+					{
+						m_movementVelocity = 0.5f / deltaTime * vector2 + 0.5f * m_movementVelocity;
+					}
+				}
 			}
 			else
 			{

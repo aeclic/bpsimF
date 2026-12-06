@@ -31,12 +31,40 @@ namespace Unity.Physics.Systems
         ///
         /// <returns>   A JobHandle. </returns>
         public static JobHandle SchedulePhysicsWorldBuild(ref SystemState systemState, ref PhysicsWorldData physicsData,
-            in JobHandle inputDep, float timeStep, bool isBroadphaseBuildMultiThreaded, float3 gravity, uint lastSystemVersion)
+            in JobHandle inputDep, float timeStep, bool isBroadphaseBuildMultiThreaded, float3 gravity, uint lastSystemVersion,
+            bool buildBroadphase = true)
         {
             physicsData.Update(ref systemState);
+            int numDynamic = physicsData.DynamicEntityGroup.CalculateEntityCount();
+            int numStatic = physicsData.StaticEntityGroup.CalculateEntityCount();
+            int numJoints = physicsData.JointEntityGroup.CalculateEntityCount();
+            int dynOrder = physicsData.DynamicEntityGroup.GetCombinedComponentOrderVersion();
+            int staticOrder = physicsData.StaticEntityGroup.GetCombinedComponentOrderVersion();
+            int jointOrder = physicsData.JointEntityGroup.GetCombinedComponentOrderVersion();
+
+            bool reuseJoints = physicsData.HasValidJointCache != 0
+                && numJoints > 0
+                && numJoints == physicsData.PrevNumJoints
+                && numDynamic == physicsData.PrevNumDynamicBodies
+                && numStatic == physicsData.PrevNumStaticBodies
+                && dynOrder == physicsData.PrevDynamicOrderVersion
+                && staticOrder == physicsData.PrevStaticOrderVersion
+                && jointOrder == physicsData.PrevJointOrderVersion
+                && physicsData.PhysicsWorld.NumJoints == numJoints
+                && physicsData.ChangedJointDataGroup.IsEmpty
+                && physicsData.ChangedJointPairGroup.IsEmpty;
+
+            physicsData.PrevNumDynamicBodies = numDynamic;
+            physicsData.PrevNumStaticBodies = numStatic;
+            physicsData.PrevNumJoints = numJoints;
+            physicsData.PrevDynamicOrderVersion = dynOrder;
+            physicsData.PrevStaticOrderVersion = staticOrder;
+            physicsData.PrevJointOrderVersion = jointOrder;
+            physicsData.HasValidJointCache = (byte)(numJoints > 0 ? 1 : 0);
+
             return SchedulePhysicsWorldBuild(ref systemState, ref physicsData.PhysicsWorld, ref physicsData.HaveStaticBodiesChanged, physicsData.ComponentHandles,
                 inputDep, timeStep, isBroadphaseBuildMultiThreaded, gravity, lastSystemVersion,
-                physicsData.DynamicEntityGroup, physicsData.StaticEntityGroup, physicsData.JointEntityGroup);
+                physicsData.DynamicEntityGroup, physicsData.StaticEntityGroup, physicsData.JointEntityGroup, buildBroadphase, reuseJoints);
         }
 
         /// <summary>
@@ -62,7 +90,8 @@ namespace Unity.Physics.Systems
         public static JobHandle SchedulePhysicsWorldBuild(ref SystemState systemState,
             ref PhysicsWorld world, ref NativeReference<int> haveStaticBodiesChanged, in PhysicsWorldData.PhysicsWorldComponentHandles componentHandles,
             in JobHandle inputDep, float timeStep, bool isBroadphaseBuildMultiThreaded, float3 gravity, uint lastSystemVersion,
-            EntityQuery dynamicEntityGroup, EntityQuery staticEntityQuery, EntityQuery jointEntityGroup)
+            EntityQuery dynamicEntityGroup, EntityQuery staticEntityQuery, EntityQuery jointEntityGroup,
+            bool buildBroadphase = true, bool reuseJoints = false)
         {
             JobHandle finalHandle = inputDep;
 
@@ -80,11 +109,12 @@ namespace Unity.Physics.Systems
                 return finalHandle;
             }
 
-            // Resize the world's native arrays
+            // Resize the world's native arrays (preserving Joints & EntityJointIndexMap when unchanged)
             world.Reset(
                 numStaticBodies + 1, // +1 for the default static body
                 numDynamicBodies,
-                numJoints);
+                numJoints,
+                preserveJoints: reuseJoints);
 
             // Determine if the static bodies have changed in any way that will require the static broadphase tree to be rebuilt
             JobHandle staticBodiesCheckHandle = default;
@@ -220,8 +250,8 @@ namespace Unity.Physics.Systems
                 var combinedHandle = JobHandle.CombineDependencies(jobHandles.AsArray());
                 jobHandles.Clear();
 
-                // Build joints
-                if (numJoints > 0)
+                // Build joints (skip when neither joint components nor body/joint chunk ordering changed)
+                if (numJoints > 0 && !reuseJoints)
                 {
                     var chunkBaseEntityIndices =
                         jointEntityGroup.CalculateBaseEntityIndexArrayAsync(systemState.WorldUpdateAllocator, combinedHandle,
@@ -242,10 +272,17 @@ namespace Unity.Physics.Systems
                     jobHandles.Add(createJointsJob);
                 }
 
-                JobHandle buildBroadphaseHandle = world.CollisionWorld.ScheduleBuildBroadphaseJobs(
-                    ref world, timeStep, gravity,
-                    haveStaticBodiesChanged, combinedHandle, isBroadphaseBuildMultiThreaded);
-                jobHandles.Add(buildBroadphaseHandle);
+                if (buildBroadphase)
+                {
+                    JobHandle buildBroadphaseHandle = world.CollisionWorld.ScheduleBuildBroadphaseJobs(
+                        ref world, timeStep, gravity,
+                        haveStaticBodiesChanged, combinedHandle, isBroadphaseBuildMultiThreaded);
+                    jobHandles.Add(buildBroadphaseHandle);
+                }
+                else
+                {
+                    jobHandles.Add(combinedHandle);
+                }
 
                 finalHandle = JobHandle.CombineDependencies(inputDep, JobHandle.CombineDependencies(jobHandles.AsArray()));
             }

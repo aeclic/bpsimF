@@ -97,36 +97,40 @@ namespace Bpsim.Parts.Simulation
 				references[key] = count + 1;
 			}
 			int created = 0;
-			for (int i = 0; i < parts.Length; i++)
+			using (var ecb = new EntityCommandBuffer(Allocator.Temp))
 			{
-				Entity entity = parts[i];
-				if (entity == Entity.Null || !entityManager.Exists(entity) || !entityManager.HasComponent<PhysicsCollider>(entity) || entityManager.HasComponent<PartIsolatedCollider>(entity))
+				for (int i = 0; i < parts.Length; i++)
 				{
-					continue;
-				}
-				PhysicsCollider physicsCollider = entityManager.GetComponentData<PhysicsCollider>(entity);
-				if (!physicsCollider.Value.IsCreated)
-				{
-					continue;
-				}
-				IntPtr key = (IntPtr)physicsCollider.Value.GetUnsafePtr();
-				if (references[key] > 1)
-				{
-					BlobAssetReference<Unity.Physics.Collider> isolated = PartPhysics.CreateScaled(physicsCollider.Value, new float2(1f, 1f));
-					if (!isolated.IsCreated)
+					Entity entity = parts[i];
+					if (entity == Entity.Null || !entityManager.Exists(entity) || !entityManager.HasComponent<PhysicsCollider>(entity) || entityManager.HasComponent<PartIsolatedCollider>(entity))
 					{
-						// 形状暂不支持重建（例如 MeshCollider）：保留共享碰撞体，也就不给它分类别，
-						// 否则会改写同 blob 的所有部件。
 						continue;
 					}
-					entityManager.SetComponentData(entity, new PhysicsCollider
+					PhysicsCollider physicsCollider = entityManager.GetComponentData<PhysicsCollider>(entity);
+					if (!physicsCollider.Value.IsCreated)
 					{
-						Value = isolated
-					});
-					simulator.TrackScaledCollider(isolated);
-					created++;
+						continue;
+					}
+					IntPtr key = (IntPtr)physicsCollider.Value.GetUnsafePtr();
+					if (references[key] > 1)
+					{
+						BlobAssetReference<Unity.Physics.Collider> isolated = PartPhysics.CreateScaled(physicsCollider.Value, new float2(1f, 1f));
+						if (!isolated.IsCreated)
+						{
+							// 形状暂不支持重建（例如 MeshCollider）：保留共享碰撞体，也就不给它分类别，
+							// 否则会改写同 blob 的所有部件。
+							continue;
+						}
+						entityManager.SetComponentData(entity, new PhysicsCollider
+						{
+							Value = isolated
+						});
+						simulator.TrackScaledCollider(isolated);
+						created++;
+					}
+					ecb.AddComponent<PartIsolatedCollider>(entity);
 				}
-				entityManager.AddComponent<PartIsolatedCollider>(entity);
+				ecb.Playback(entityManager);
 			}
 			return created;
 		}
@@ -261,53 +265,71 @@ namespace Bpsim.Parts.Simulation
 			ref ComponentLookup<MotorWheelRotorMember> rotorMemberLookup,
 			ref ComponentLookup<MotorWheelRotorVehicleMember> rotorVehicleMemberLookup, bool selfCollision)
 		{
-			using NativeParallelHashMap<Entity, int> partIndexes = new NativeParallelHashMap<Entity, int>(math.max(1, parts.Length), Allocator.Temp);
-			for (int i = 0; i < parts.Length; i++) partIndexes.TryAdd(parts[i], i);
-			for (int i = 0; i < parts.Length; i++)
+			NativeParallelHashMap<Entity, int> partIndexes = default;
+			bool partIndexesBuilt = false;
+			try
 			{
-				Entity entity = parts[i];
-				if (entity == Entity.Null || !colliderLookup.HasComponent(entity))
+				for (int i = 0; i < parts.Length; i++)
 				{
-					continue;
-				}
-				if (!isolatedLookup.HasComponent(entity))
-				{
-					continue;
-				}
-				PhysicsCollider physicsCollider = colliderLookup[entity];
-				if (!physicsCollider.Value.IsCreated)
-				{
-					continue;
-				}
-				ref Unity.Physics.Collider collider = ref physicsCollider.Value.Value;
-				CollisionFilter current = collider.GetCollisionFilter();
-				CollisionFilter filter = FilterFor(componentIndexes[i]);
-				if (rotorVehicleMemberLookup.HasComponent(entity))
-				{
-					MotorWheelRotorVehicleMember body = rotorVehicleMemberLookup[entity];
-					if (partIndexes.TryGetValue(body.Wheel, out int wheelIndex))
+					Entity entity = parts[i];
+					if (entity == Entity.Null || !colliderLookup.HasComponent(entity))
 					{
-						uint vehicleCategory = FilterFor(componentIndexes[wheelIndex]).BelongsTo;
-						filter.BelongsTo = vehicleCategory;
-						filter.CollidesWith = selfCollision ? current.CollidesWith : ~vehicleCategory;
+						continue;
 					}
-				}
-				else if (rotorMemberLookup.HasComponent(entity))
-				{
-					MotorWheelRotorMember rotor = rotorMemberLookup[entity];
-					if (rotor.FrameOnly && partIndexes.TryGetValue(rotor.Wheel, out int wheelIndex))
+					if (!isolatedLookup.HasComponent(entity))
 					{
-						uint vehicleCategory = FilterFor(componentIndexes[wheelIndex]).BelongsTo;
-						uint rotorCategory = rotor.RotorCategory == 0u ? MotorWheelRotorFrameCategory : rotor.RotorCategory;
-						filter.BelongsTo = rotorCategory;
-						filter.CollidesWith = ~(vehicleCategory | rotorCategory);
+						continue;
 					}
+					PhysicsCollider physicsCollider = colliderLookup[entity];
+					if (!physicsCollider.Value.IsCreated)
+					{
+						continue;
+					}
+					ref Unity.Physics.Collider collider = ref physicsCollider.Value.Value;
+					CollisionFilter current = collider.GetCollisionFilter();
+					CollisionFilter filter = FilterFor(componentIndexes[i]);
+					bool hasRotorVehicle = rotorVehicleMemberLookup.HasComponent(entity);
+					bool hasRotor = !hasRotorVehicle && rotorMemberLookup.HasComponent(entity);
+					if (hasRotorVehicle || hasRotor)
+					{
+						if (!partIndexesBuilt)
+						{
+							partIndexes = new NativeParallelHashMap<Entity, int>(math.max(1, parts.Length), Allocator.Temp);
+							for (int p = 0; p < parts.Length; p++) partIndexes.TryAdd(parts[p], p);
+							partIndexesBuilt = true;
+						}
+						if (hasRotorVehicle)
+						{
+							MotorWheelRotorVehicleMember body = rotorVehicleMemberLookup[entity];
+							if (partIndexes.TryGetValue(body.Wheel, out int wheelIndex))
+							{
+								uint vehicleCategory = FilterFor(componentIndexes[wheelIndex]).BelongsTo;
+								filter.BelongsTo = vehicleCategory;
+								filter.CollidesWith = selfCollision ? current.CollidesWith : ~vehicleCategory;
+							}
+						}
+						else
+						{
+							MotorWheelRotorMember rotor = rotorMemberLookup[entity];
+							if (rotor.FrameOnly && partIndexes.TryGetValue(rotor.Wheel, out int wheelIndex))
+							{
+								uint vehicleCategory = FilterFor(componentIndexes[wheelIndex]).BelongsTo;
+								uint rotorCategory = rotor.RotorCategory == 0u ? MotorWheelRotorFrameCategory : rotor.RotorCategory;
+								filter.BelongsTo = rotorCategory;
+								filter.CollidesWith = ~(vehicleCategory | rotorCategory);
+							}
+						}
+					}
+					if (current.BelongsTo == filter.BelongsTo && current.CollidesWith == filter.CollidesWith)
+					{
+						continue;
+					}
+					collider.SetCollisionFilter(filter);
 				}
-				if (current.BelongsTo == filter.BelongsTo && current.CollidesWith == filter.CollidesWith)
-				{
-					continue;
-				}
-				collider.SetCollisionFilter(filter);
+			}
+			finally
+			{
+				if (partIndexesBuilt) partIndexes.Dispose();
 			}
 		}
 

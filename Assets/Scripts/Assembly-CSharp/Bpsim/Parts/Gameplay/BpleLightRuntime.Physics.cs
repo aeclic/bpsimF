@@ -23,6 +23,14 @@ namespace Bpsim.Parts.Gameplay
 		private readonly BpleLightCollision m_collision = new BpleLightCollision();
 		private readonly List<LightImpulse> m_impulses = new List<LightImpulse>();
 		private readonly List<Source> m_candidates = new List<Source>();
+		private readonly List<Source> m_activeSources = new List<Source>();
+		private readonly HashSet<int> m_alienComponents = new HashSet<int>();
+		private readonly Dictionary<(int, int), float> m_costs = new Dictionary<(int, int), float>();
+		private readonly Dictionary<Entity, float3> m_decelChanges = new Dictionary<Entity, float3>();
+		private readonly Dictionary<int, List<Source>> m_defendComponents = new Dictionary<int, List<Source>>();
+		private readonly List<List<Source>> m_defendListPool = new List<List<Source>>();
+		private EntityQuery m_bodyQuery;
+		private World m_bodyQueryWorld;
 		private readonly struct LightImpulse
 		{
 			public readonly Source Light;
@@ -35,10 +43,17 @@ namespace Bpsim.Parts.Gameplay
 
 		private void CaptureBodies()
 		{
-			if (PartManager.Instance?.System == null) return;
-			using (var query = Em.CreateEntityQuery(ComponentType.ReadOnly<LocalTransform>(), ComponentType.ReadOnly<PhysicsVelocity>(),
-				ComponentType.ReadOnly<PhysicsCollider>(), ComponentType.ReadOnly<PhysicsMass>()))
-			using (var entities = query.ToEntityArray(Allocator.Temp))
+			var partSystem = PartManager.Instance?.System;
+			if (partSystem == null) return;
+			World world = partSystem.World;
+			if (world == null || !world.IsCreated) return;
+			if (m_bodyQueryWorld != world)
+			{
+				m_bodyQuery = Em.CreateEntityQuery(ComponentType.ReadOnly<LocalTransform>(), ComponentType.ReadOnly<PhysicsVelocity>(),
+					ComponentType.ReadOnly<PhysicsCollider>(), ComponentType.ReadOnly<PhysicsMass>());
+				m_bodyQueryWorld = world;
+			}
+			using (var entities = m_bodyQuery.ToEntityArray(Allocator.Temp))
 			{
 				foreach (Entity entity in entities)
 				{
@@ -75,8 +90,19 @@ namespace Bpsim.Parts.Gameplay
 		private void ApplyLightContacts(float dt)
 		{
 			m_impulses.Clear();
-			foreach (Source source in m_sources.Values) source.Shape.Data = new BpleLightCollision.LightData {
-				Position0 = source.PreviousPosition, Position1 = source.Position, Direction0 = source.PreviousDirection, Direction1 = source.Direction };
+			m_activeSources.Clear();
+			m_alienComponents.Clear();
+			// Deduplicate active sources and alien shields once per step (instead of allocating a HashSet per body).
+			foreach (Source source in m_sources.Values)
+			{
+				source.Shape.Data = new BpleLightCollision.LightData {
+					Position0 = source.PreviousPosition, Position1 = source.Position, Direction0 = source.PreviousDirection, Direction1 = source.Direction };
+				if (!source.EntityEnabled || source.Shape.Type < 0) continue;
+				if (source.Shape.Type == 4 && !m_alienComponents.Add(source.Component)) continue;
+				m_activeSources.Add(source);
+			}
+			if (m_activeSources.Count == 0) return;
+
 			foreach (Body body in m_bodies.Values)
 			{
 				if (!body.Dynamic || !Em.Exists(body.Entity)) continue;
@@ -88,22 +114,24 @@ namespace Bpsim.Parts.Gameplay
 					Position1 = (Vector2)local.Position.xy + BpleLightMath.Transform2(new Vector2(bounds.X, bounds.Y), direction),
 					Direction0 = body.PreviousDirection, Direction1 = direction, Bounds = bounds, DeltaTime = dt };
 				m_candidates.Clear();
-				var alienComponents = new HashSet<int>();
-				foreach (Source source in m_sources.Values)
+				for (int s = 0; s < m_activeSources.Count; s++)
 				{
-					if (!source.EntityEnabled || source.Shape.Type < 0) continue;
-					if (source.Shape.Type == 4 && !alienComponents.Add(source.Component)) continue;
+					Source source = m_activeSources[s];
 					if (IgnoreOwnCollision(source, body.Entity)) continue;
 					m_candidates.Add(source);
 				}
+				if (m_candidates.Count == 0) continue;
 				Source previous = null;
 				for (int iteration = 0; iteration < 4 && motion.DeltaTime > 1e-7f; iteration++)
 				{
 					Source closest = null;
 					BpleLightCollision.TOIResult hit = default;
-					foreach (Source source in m_candidates)
+					for (int c = 0; c < m_candidates.Count; c++)
+					{
+						Source source = m_candidates[c];
 						if (source != previous && m_collision.Cast(source.Shape, ref motion, out var found)
 							&& (closest == null || found.TimeOfImpact < hit.TimeOfImpact)) { closest = source; hit = found; }
+					}
 					if (closest == null) break;
 					previous = closest;
 					m_impulses.Add(ContactImpulse(closest, body, ref motion, in hit));
@@ -112,16 +140,19 @@ namespace Bpsim.Parts.Gameplay
 						&& PartGameplayManager.Instance.Find(body.Entity) is TNTBehavior tnt) tnt.Explode();
 				}
 			}
-			var costs = new Dictionary<(int, int), float>();
-			foreach (LightImpulse impulse in m_impulses)
+			if (m_impulses.Count == 0) return;
+			m_costs.Clear();
+			for (int i = 0; i < m_impulses.Count; i++)
 			{
+				LightImpulse impulse = m_impulses[i];
 				var key = (impulse.Light.Component, impulse.Light.Shape.Type);
-				costs[key] = costs.TryGetValue(key, out float cost) ? cost + impulse.Cost : impulse.Cost;
+				m_costs[key] = m_costs.TryGetValue(key, out float cost) ? cost + impulse.Cost : impulse.Cost;
 			}
-			foreach (LightImpulse impulse in m_impulses)
+			for (int i = 0; i < m_impulses.Count; i++)
 			{
+				LightImpulse impulse = m_impulses[i];
 				Source source = impulse.Light;
-				float cost = costs[(source.Component, source.Shape.Type)];
+				float cost = m_costs[(source.Component, source.Shape.Type)];
 				float ratio = cost > 0 ? Mathf.Clamp01(source.Electricity / cost) : 1;
 				float scale = ratio * Defend(source.Position, impulse.Position, impulse.Cost * ratio * ratio, source.Electricity);
 				float spent = impulse.Cost * ratio * ratio;
@@ -220,27 +251,42 @@ namespace Bpsim.Parts.Gameplay
 
 		private float Defend(Vector2 from, Vector2 to, float work, float electricity)
 		{
-			var components = new Dictionary<int, List<Source>>();
+			int poolUsed = 0;
+			m_defendComponents.Clear();
 			float total = 0;
 			foreach (Source source in m_sources.Values)
 			{
 				if (!source.EntityEnabled || source.Shape.Type != 4 || source.Electricity <= 0) continue;
 				float radius = source.Shape.Length - source.Shape.HalfWidth;
 				if ((to - source.Position).sqrMagnitude >= radius * radius || (from - source.Position).sqrMagnitude <= radius * radius) continue;
-				if (!components.TryGetValue(source.Component, out var list))
-				{ components[source.Component] = list = new List<Source>(); total += Mathf.Sqrt(source.Electricity); }
+				if (!m_defendComponents.TryGetValue(source.Component, out var list))
+				{
+					if (poolUsed < m_defendListPool.Count)
+					{
+						list = m_defendListPool[poolUsed++];
+						list.Clear();
+					}
+					else
+					{
+						list = new List<Source>();
+						m_defendListPool.Add(list);
+						poolUsed++;
+					}
+					m_defendComponents[source.Component] = list;
+					total += Mathf.Sqrt(source.Electricity);
+				}
 				list.Add(source);
 			}
 			float fraction = electricity > 0 ? Mathf.Clamp(.4f * total / Mathf.Sqrt(electricity), 0, .7f) : .7f;
 			if (total > 0)
-				foreach (var list in components.Values)
+				foreach (var list in m_defendComponents.Values)
 					foreach (Source source in list) source.Deficit -= work * fraction / total * Mathf.Sqrt(source.Electricity) / list.Count;
 			return 1 - fraction;
 		}
 
 		private void ApplyDecelerationLights(float dt)
 		{
-			var changes = new Dictionary<Entity, float3>();
+			m_decelChanges.Clear();
 			foreach (Source source in m_sources.Values)
 			{
 				if (source.Info.PartType != PartType.PointLight || source.Info.PartIndex != 5 || !source.Activated) continue;
@@ -252,18 +298,22 @@ namespace Bpsim.Parts.Gameplay
 				foreach (Body body in m_bodies.Values)
 				{
 					if (body.Entity == source.Part || !Em.Exists(body.Entity) || (!emitter.Dynamic && !body.Dynamic)) continue;
-					float distance = Vector2.Distance(position, Em.GetComponentData<LocalTransform>(body.Entity).Position.xy);
-					if (distance >= 8) continue;
+					Vector2 bodyPos = Em.GetComponentData<LocalTransform>(body.Entity).Position.xy;
+					float dx = position.x - bodyPos.x;
+					float dy = position.y - bodyPos.y;
+					float distSq = dx * dx + dy * dy;
+					if (distSq >= 64f) continue;
+					float distance = Mathf.Sqrt(distSq);
 					// The original uses the emitter mass in both factors here.
 					float coefficient = .75f * emitter.Mass * (distance > 4 ? 8 / distance - 1 : 1);
 					float3 force = (PartGameplayUtil.LinearVelocity(body.Entity) - velocity) * coefficient;
 					float magnitude = math.length(force.xy);
 					if (magnitude > 150) force *= 150 / magnitude;
-					if (emitter.Dynamic) changes[source.Part] = (changes.TryGetValue(source.Part, out var oldEmitter) ? oldEmitter : float3.zero) + force * (dt / emitter.Mass);
-					if (body.Dynamic) changes[body.Entity] = (changes.TryGetValue(body.Entity, out var oldBody) ? oldBody : float3.zero) - force * (dt / body.Mass);
+					if (emitter.Dynamic) m_decelChanges[source.Part] = (m_decelChanges.TryGetValue(source.Part, out var oldEmitter) ? oldEmitter : float3.zero) + force * (dt / emitter.Mass);
+					if (body.Dynamic) m_decelChanges[body.Entity] = (m_decelChanges.TryGetValue(body.Entity, out var oldBody) ? oldBody : float3.zero) - force * (dt / body.Mass);
 				}
 			}
-			foreach (var pair in changes) PartGameplayUtil.AddVelocity(pair.Key, pair.Value);
+			foreach (var pair in m_decelChanges) PartGameplayUtil.AddVelocity(pair.Key, pair.Value);
 		}
 	}
 }

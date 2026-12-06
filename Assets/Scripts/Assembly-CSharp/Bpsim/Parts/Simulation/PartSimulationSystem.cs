@@ -242,10 +242,25 @@ namespace Bpsim.Parts.Simulation
 
 		private EntityQuery __query_125383276_1;
 
+		private EntityQuery __query_changed_joints;
+
+		private NativeList<Entity> m_anvilBrokenJoints;
+
 		[Preserve]
 		protected override void OnCreate()
 		{
 			m_commandBufferSystem = base.World.GetOrCreateSystemManaged<EndSimulationEntityCommandBufferSystem>();
+			m_anvilBrokenJoints = new NativeList<Entity>(64, Allocator.Persistent);
+		}
+
+		[Preserve]
+		protected override void OnDestroy()
+		{
+			if (m_anvilBrokenJoints.IsCreated)
+			{
+				m_anvilBrokenJoints.Dispose();
+			}
+			base.OnDestroy();
 		}
 
 		[Preserve]
@@ -260,10 +275,24 @@ namespace Bpsim.Parts.Simulation
 			}
 			if (PartManager.Instance.IsSimulating)
 			{
+				// Fast steady-state check: only scan PartJointInfo chunks when a joint was created or modified.
+				// The ReadOnly change-filtered query never bumps write versions, so on steady-state frames
+				// (e.g. 192k joints in large saves) we skip iterating all joints every fixed step.
+				bool hasChangedJoints = !__query_changed_joints.IsEmpty;
+				bool anvilActive = Bpsim.Physics.Anvil.AnvilStepSystem.Active;
+				int anvilBreakCount = 0;
+				if (anvilActive)
+				{
+					anvilBreakCount = Bpsim.Physics.Anvil.AnvilStepSystem.CollectJointEvents(m_anvilBrokenJoints);
+					if (!hasChangedJoints && anvilBreakCount == 0)
+					{
+						return;
+					}
+				}
 				JobHandle dependency = base.Dependency;
 				NativeReference<bool> dirty = new NativeReference<bool>(Allocator.TempJob);
 				Reference<PartSimulatorUnmanaged> unmanagedRef = PartManager.Instance.PartSimulator.UnmanagedRef;
-				dependency = UpdateJoints(dependency, dirty);
+				dependency = UpdateJoints(dependency, dirty, hasChangedJoints, anvilActive, anvilBreakCount);
 				__Bpsim_Parts_PartExtensionComponent_RO_ComponentLookup.Update(ref base.CheckedStateRef);
 				__Bpsim_Parts_PartConnectedComponent_RW_ComponentLookup.Update(ref base.CheckedStateRef);
 				__Unity_Physics_PhysicsConstrainedBodyPair_RO_ComponentLookup.Update(ref base.CheckedStateRef);
@@ -290,31 +319,34 @@ namespace Bpsim.Parts.Simulation
 			}
 		}
 
-		private JobHandle UpdateJoints(JobHandle dependency, NativeReference<bool> dirty)
+		private JobHandle UpdateJoints(JobHandle dependency, NativeReference<bool> dirty, bool hasChangedJoints, bool anvilActive, int anvilBreakCount)
 		{
 			Reference<PartSimulatorUnmanaged> unmanagedRef = PartManager.Instance.PartSimulator.UnmanagedRef;
 			EntityCommandBuffer commandBuffer = m_commandBufferSystem.CreateCommandBuffer();
-			dependency = PartSimulationSystem_2DE0C1DC_LambdaJob_0_Execute(dirty, unmanagedRef, dependency);
-			NativeParallelHashSet<Entity> nativeParallelHashSet = new NativeParallelHashSet<Entity>(256, Allocator.TempJob);
+			if (hasChangedJoints)
+			{
+				dependency = PartSimulationSystem_2DE0C1DC_LambdaJob_0_Execute(dirty, unmanagedRef, dependency);
+			}
+			if (anvilActive && anvilBreakCount == 0)
+			{
+				return dependency;
+			}
+			NativeParallelHashSet<Entity> nativeParallelHashSet = new NativeParallelHashSet<Entity>(math.max(256, anvilBreakCount), Allocator.TempJob);
 			// Havok 移植：工程现在按发布版的方式编译 Unity.Physics（HAVOK_PHYSICS_EXISTS），
 			// 因此冲量事件调度走 Havok.Physics 提供的 IHavokImpulseEventsJobExtensions.Schedule，
 			// 与发布版一致（见 BPSIM_HAVOK_PORT.md）。
-			if (Bpsim.Physics.Anvil.AnvilStepSystem.Active)
+			if (anvilActive)
 			{
 				// Anvil 后端：Unity.Physics / Havok 的事件调度都会因 SimulationSingleton.Type
 				// 不是 UnityPhysics/HavokPhysics 而直接跳过，所以改从 box3d 自己的 joint events
 				// 拿「本步超阈值」的关节。box3d 的阈值单位是力（冲量/dt），换算在
 				// AnvilWorld.SyncJointsToNative 里做，语义与 SetImpulseEventThresholdAllConstraints 一致。
-				using (NativeList<Entity> anvilJoints = new NativeList<Entity>(64, Allocator.Temp))
+				for (int i = 0; i < anvilBreakCount; i++)
 				{
-					int breakCount = Bpsim.Physics.Anvil.AnvilStepSystem.CollectJointEvents(anvilJoints);
-					for (int i = 0; i < breakCount; i++)
+					Entity jointEntity = m_anvilBrokenJoints[i];
+					if (jointEntity != Entity.Null)
 					{
-						Entity jointEntity = anvilJoints[i];
-						if (jointEntity != Entity.Null)
-						{
-							nativeParallelHashSet.Add(jointEntity);
-						}
+						nativeParallelHashSet.Add(jointEntity);
 					}
 				}
 			}
@@ -380,6 +412,20 @@ namespace Bpsim.Parts.Simulation
 				Absent = new ComponentType[0],
 				Options = EntityQueryOptions.Default
 			});
+			__query_changed_joints = state.GetEntityQuery(new EntityQueryDesc
+			{
+				All = new ComponentType[2]
+				{
+					ComponentType.ReadOnly<PhysicsConstrainedBodyPair>(),
+					ComponentType.ReadOnly<PartJointInfo>()
+				},
+				Any = new ComponentType[0],
+				None = new ComponentType[0],
+				Disabled = new ComponentType[0],
+				Absent = new ComponentType[0],
+				Options = EntityQueryOptions.Default
+			});
+			__query_changed_joints.SetChangedVersionFilter(ComponentType.ReadOnly<PartJointInfo>());
 			__query_125383276_1 = state.GetEntityQuery(new EntityQueryDesc
 			{
 				All = new ComponentType[1] { ComponentType.ReadOnly<SimulationSingleton>() },

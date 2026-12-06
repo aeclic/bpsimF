@@ -87,7 +87,13 @@ namespace Unity.Physics
         public void Reset(int numStaticBodies, int numDynamicBodies, int numJoints)
         {
             CollisionWorld.Reset(numStaticBodies, numDynamicBodies);
-            DynamicsWorld.Reset(numDynamicBodies, numJoints);
+            DynamicsWorld.Reset(numDynamicBodies, numJoints, preserveJoints: false);
+        }
+
+        public void Reset(int numStaticBodies, int numDynamicBodies, int numJoints, bool preserveJoints)
+        {
+            CollisionWorld.Reset(numStaticBodies, numDynamicBodies);
+            DynamicsWorld.Reset(numDynamicBodies, numJoints, preserveJoints);
         }
 
         /// <summary>   Free internal memory. </summary>

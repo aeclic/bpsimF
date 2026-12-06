@@ -19,8 +19,40 @@ namespace Bpsim.Parts.Gameplay
 
 		private readonly Dictionary<Entity, PartBehavior> m_behaviors = new Dictionary<Entity, PartBehavior>();
 
+		private readonly List<PartBehavior> m_tickables = new List<PartBehavior>();
+
+		private readonly List<PartBehavior> m_modBehaviors = new List<PartBehavior>();
+
+		private static readonly Dictionary<System.Type, bool> s_hasTickOverride = new Dictionary<System.Type, bool>();
+
 		private readonly List<Entity> m_dead = new List<Entity>();
 		private readonly List<Entity> m_spawnedParts = new List<Entity>();
+		private int m_lastPartCount = -1;
+
+		private static bool OverridesTick(PartBehavior behavior)
+		{
+			System.Type type = behavior.GetType();
+			if (!s_hasTickOverride.TryGetValue(type, out bool overrides))
+			{
+				var method = type.GetMethod("Tick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+				overrides = method != null && method.DeclaringType != typeof(PartBehavior);
+				s_hasTickOverride[type] = overrides;
+			}
+			return overrides;
+		}
+
+		private void RegisterBehavior(Entity part, PartBehavior behavior)
+		{
+			m_behaviors[part] = behavior;
+			if (OverridesTick(behavior))
+			{
+				m_tickables.Add(behavior);
+			}
+			if (behavior.Kind == PartGameplayKind.ModCustom)
+			{
+				m_modBehaviors.Add(behavior);
+			}
+		}
 
 		// Spawning can happen while Tick enumerates m_behaviors. Initialize after that iteration.
 		internal void RegisterSpawnedPart(Entity part)
@@ -104,7 +136,7 @@ namespace Bpsim.Parts.Gameplay
 				}
 				behavior.Part = part;
 				behavior.Info = type.Value;
-				m_behaviors[part] = behavior;
+				RegisterBehavior(part, behavior);
 				try
 				{
 					behavior.Init();
@@ -114,7 +146,8 @@ namespace Bpsim.Parts.Gameplay
 					Debug.LogWarning("[PartGameplay] init " + behavior.Describe() + " failed: " + exception);
 				}
 			}
-			Log("begin: parts=" + simulator.Parts.Length + " behaviors=" + m_behaviors.Count + " " + DescribeKinds());
+			m_lastPartCount = simulator.Parts.Length;
+			Log("begin: parts=" + simulator.Parts.Length + " behaviors=" + m_behaviors.Count + " tickables=" + m_tickables.Count + " " + DescribeKinds());
 		}
 
 		public void End()
@@ -138,7 +171,11 @@ namespace Bpsim.Parts.Gameplay
 				}
 			}
 			m_behaviors.Clear();
+			m_tickables.Clear();
+			m_modBehaviors.Clear();
 			m_dead.Clear();
+			m_lastPartCount = -1;
+			ComponentPowerCache.Invalidate();
 			MarkerTeams.Reset();
 			if (PartManager.Instance != null && PartManager.Instance.PartSimulator != null)
 			{
@@ -322,12 +359,15 @@ namespace Bpsim.Parts.Gameplay
 			// （92 个伞 × 3 遍 × 1 万部件 = 每步约 280 万次托管组件查询）。
 			ComponentPowerCache.AdvanceToken();
 			MarkerTeams.Refresh();
-			foreach (KeyValuePair<Entity, PartBehavior> item in m_behaviors)
+			EntityManager em = Em;
+			bool anyTickableDead = false;
+			for (int i = 0; i < m_tickables.Count; i++)
 			{
-				PartBehavior behavior = item.Value;
-				if (!Em.Exists(item.Key))
+				PartBehavior behavior = m_tickables[i];
+				if (!em.Exists(behavior.Part))
 				{
-					m_dead.Add(item.Key);
+					m_dead.Add(behavior.Part);
+					anyTickableDead = true;
 					continue;
 				}
 				try
@@ -340,18 +380,30 @@ namespace Bpsim.Parts.Gameplay
 					behavior.Enabled = false;
 				}
 			}
+			int curPartCount = manager.PartSimulator.Unmanaged.Parts.Length;
+			if (curPartCount != m_lastPartCount)
+			{
+				m_lastPartCount = curPartCount;
+				foreach (KeyValuePair<Entity, PartBehavior> item in m_behaviors)
+				{
+					if (!em.Exists(item.Key))
+					{
+						m_dead.Add(item.Key);
+					}
+				}
+			}
 			LaunchBehavior.ThrustBatch.Apply();
 			// Every generated skin follows the same dispatch as a part present at simulation start.
 			for (int i = 0; i < m_spawnedParts.Count; i++)
 			{
 				Entity part = m_spawnedParts[i];
-				if (!Em.Exists(part) || m_behaviors.ContainsKey(part)) continue;
+				if (!em.Exists(part) || m_behaviors.ContainsKey(part)) continue;
 				PartTypeInfo info = PartGameplayUtil.TypeInfo(part);
 				PartBehavior behavior = CreateBehavior(info);
 				if (behavior == null) continue;
 				behavior.Part = part;
 				behavior.Info = info;
-				m_behaviors.Add(part, behavior);
+				RegisterBehavior(part, behavior);
 				try { behavior.Init(); }
 				catch (System.Exception exception)
 				{
@@ -362,29 +414,43 @@ namespace Bpsim.Parts.Gameplay
 			{
 				// A standalone generated part has no new joint to make PartSimulationSystem dirty.
 				// Give it its own component now instead of inheriting prefab component zero.
-				Em.CompleteAllTrackedJobs();
+				em.CompleteAllTrackedJobs();
 				using (var set = PartSimulation.FindConnectedComponents(manager.PartSimulator.UnmanagedRef,
 					manager.System.GetComponentLookup<Unity.Physics.PhysicsConstrainedBodyPair>(true)))
 					PartSimulation.UpdateConnectedComponents(manager.PartSimulator.UnmanagedRef,
 						manager.System.GetComponentLookup<PartConnectedComponent>(),
 						manager.System.GetComponentLookup<PartExtensionComponent>(true), set);
-				if (!UserSettings.Instance.SimulationSettings.PartSelfCollision) PartCollisionFilter.Apply(Em, manager.PartSimulator.Unmanaged);
+				if (!UserSettings.Instance.SimulationSettings.PartSelfCollision) PartCollisionFilter.Apply(em, manager.PartSimulator.Unmanaged);
 				FuelSystem.MarkDirty();
 				if (Bpsim.UI.PartButtonList.Instance != null) Bpsim.UI.PartButtonList.Instance.NeedsUpdate = true;
 			}
 			m_spawnedParts.Clear();
 			TNTDamage.Flush();
 			BpleLightRuntime.Instance?.Step(deltaTime);
-			for (int i = 0; i < m_dead.Count; i++)
+			if (m_dead.Count > 0)
 			{
-				PartBehavior behavior;
-				if (m_behaviors.TryGetValue(m_dead[i], out behavior))
+				for (int i = 0; i < m_dead.Count; i++)
 				{
-					behavior.Dispose();
-					m_behaviors.Remove(m_dead[i]);
+					PartBehavior behavior;
+					if (m_behaviors.TryGetValue(m_dead[i], out behavior))
+					{
+						behavior.Dispose();
+						m_behaviors.Remove(m_dead[i]);
+					}
 				}
+				if (anyTickableDead)
+				{
+					for (int i = m_tickables.Count - 1; i >= 0; i--)
+					{
+						if (!m_behaviors.ContainsKey(m_tickables[i].Part)) m_tickables.RemoveAt(i);
+					}
+				}
+				for (int i = m_modBehaviors.Count - 1; i >= 0; i--)
+				{
+					if (!m_behaviors.ContainsKey(m_modBehaviors[i].Part)) m_modBehaviors.RemoveAt(i);
+				}
+				m_dead.Clear();
 			}
-			m_dead.Clear();
 		}
 
 		private void OnDestroy()
@@ -414,28 +480,26 @@ namespace Bpsim.Parts.Gameplay
 		/// <summary>由 <see cref="Simulation.ModPartSimulationSystem"/> 在物理步之后调用，驱动自定义部件的物理同步。</summary>
 		internal void TickAfterPhysics(float deltaTime)
 		{
-			if (!m_running || m_behaviors.Count == 0)
+			if (!m_running || m_modBehaviors.Count == 0)
 			{
 				return;
 			}
 			float dt = Mathf.Max(deltaTime, 1E-05f);
-			foreach (KeyValuePair<Entity, PartBehavior> item in m_behaviors)
+			EntityManager em = Em;
+			for (int i = 0; i < m_modBehaviors.Count; i++)
 			{
-				if (item.Value.Kind != PartGameplayKind.ModCustom)
-				{
-					continue;
-				}
-				if (!Em.Exists(item.Key))
+				PartBehavior behavior = m_modBehaviors[i];
+				if (!em.Exists(behavior.Part))
 				{
 					continue;
 				}
 				try
 				{
-					item.Value.OnPhysicsStep(dt);
+					behavior.OnPhysicsStep(dt);
 				}
 				catch (System.Exception exception)
 				{
-					Debug.LogWarning("[PartGameplay] OnPhysicsStep " + item.Value.Describe() + " failed: " + exception);
+					Debug.LogWarning("[PartGameplay] OnPhysicsStep " + behavior.Describe() + " failed: " + exception);
 				}
 			}
 		}

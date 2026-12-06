@@ -12,6 +12,7 @@
 // 不启用任何链），切到 AnvilPhysics 时它会把 Unity.Physics / Havok 的四系统链关掉，正好让位给我们。
 using System;
 using System.Diagnostics;
+using Unity.Burst;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Physics;
@@ -40,6 +41,16 @@ namespace Bpsim.Physics.Anvil
 		public static int StepCount { get; private set; }
 
 		public Func<Entity, AnvilCollisionTag> GetCollisionTag { get; set; }
+
+		/// <summary>
+		/// Optional monotonic version for <see cref="GetCollisionTag"/>. When provided and unchanged
+		/// since the previous step, <see cref="AnvilWorld.SyncToNative"/> runs its parallel body scan
+		/// instead of invoking <see cref="GetCollisionTag"/> for every dynamic body on the main thread.
+		/// </summary>
+		public Func<int> GetCollisionTagsVersion { get; set; }
+
+		private int m_LastCollisionTagsVersion = -1;
+		private Func<Entity, AnvilCollisionTag> m_LastCollisionTagProvider;
 
 		public static double LastWorldBuildWaitMs { get; private set; }
 
@@ -70,7 +81,15 @@ namespace Bpsim.Physics.Anvil
 		/// 是 Anvil 后端在 bpsim 里的主要固定开销，所以做成可关：
 		/// 关掉后射线查询会读到上一步的位姿（对打点类玩法足够），省下这段时间。
 		/// </remarks>
-		public static bool SyncBroadphaseTree { get; set; } = false;
+		private static readonly SharedStatic<int> s_SyncBroadphaseTree = SharedStatic<int>.GetOrCreate<AnvilStepSystem>();
+
+		public static bool SyncBroadphaseTree
+		{
+			get => s_SyncBroadphaseTree.Data != 0;
+			set => s_SyncBroadphaseTree.Data = value ? 1 : 0;
+		}
+
+		internal static bool ShouldSkipUnityBroadphase => s_SyncBroadphaseTree.Data == 0;
 
 		/// <summary>
 		/// box3d 求解线程数。0 = 自动：8 核以上 4，4 核以上 2，否则 1。
@@ -92,6 +111,9 @@ namespace Bpsim.Physics.Anvil
 
 		/// <summary>缓存 PhysicsStep 查询，避免每帧 CreateEntityQuery 的托管分配。</summary>
 		EntityQuery m_StepQuery;
+		EntityQuery m_JointsQuery;
+		EntityQuery m_ChangedJointsQuery;
+		int m_LastJointOrderVersion = -1;
 
 		protected override void OnCreate()
 		{
@@ -103,6 +125,9 @@ namespace Bpsim.Physics.Anvil
 				WorkerCount = cores >= 8 ? 4 : cores >= 4 ? 2 : 1;
 			}
 			m_StepQuery = GetEntityQuery(ComponentType.ReadOnly<PhysicsStep>());
+			m_JointsQuery = GetEntityQuery(ComponentType.ReadOnly<PhysicsJoint>(), ComponentType.ReadOnly<PhysicsConstrainedBodyPair>());
+			m_ChangedJointsQuery = GetEntityQuery(ComponentType.ReadOnly<PhysicsJoint>(), ComponentType.ReadOnly<PhysicsConstrainedBodyPair>());
+			m_ChangedJointsQuery.SetChangedVersionFilter(new[] { ComponentType.ReadOnly<PhysicsJoint>(), ComponentType.ReadOnly<PhysicsConstrainedBodyPair>() });
 		}
 
 		protected override void OnDestroy()
@@ -111,6 +136,7 @@ namespace Bpsim.Physics.Anvil
 			Anvil = null;
 			Active = false;
 			LastProfile = default;
+			m_LastJointOrderVersion = -1;
 		}
 
 		protected override void OnUpdate()
@@ -168,6 +194,9 @@ namespace Bpsim.Physics.Anvil
 				Anvil.Dispose();
 				Anvil = null;
 				LastProfile = default;
+				m_LastJointOrderVersion = -1;
+				m_LastCollisionTagsVersion = -1;
+				m_LastCollisionTagProvider = null;
 				return;
 			}
 
@@ -181,8 +210,24 @@ namespace Bpsim.Physics.Anvil
 			if (timeStep <= 0f) timeStep = 0.02f;
 
 			long t0 = Stopwatch.GetTimestamp();
-			Anvil.SyncToNative(ref physicsWorld, GetCollisionTag);
-			Anvil.SyncJointsToNative(ref physicsWorld, timeStep, EntityManager);
+			bool collisionTagsUnchanged = false;
+			Func<Entity, AnvilCollisionTag> tagProvider = GetCollisionTag;
+			if (!ReferenceEquals(tagProvider, m_LastCollisionTagProvider))
+			{
+				m_LastCollisionTagProvider = tagProvider;
+				m_LastCollisionTagsVersion = -1;
+			}
+			if (tagProvider != null && GetCollisionTagsVersion != null)
+			{
+				int tagVer = GetCollisionTagsVersion();
+				collisionTagsUnchanged = m_LastCollisionTagsVersion != -1 && tagVer == m_LastCollisionTagsVersion;
+				m_LastCollisionTagsVersion = tagVer;
+			}
+			Anvil.SyncToNative(ref physicsWorld, tagProvider, collisionTagsUnchanged);
+			int jointOrder = m_JointsQuery.GetCombinedComponentOrderVersion();
+			bool ecsJointsUnchanged = m_LastJointOrderVersion != -1 && jointOrder == m_LastJointOrderVersion && m_ChangedJointsQuery.IsEmpty;
+			m_LastJointOrderVersion = jointOrder;
+			Anvil.SyncJointsToNative(ref physicsWorld, timeStep, EntityManager, ecsJointsUnchanged);
 			long t1 = Stopwatch.GetTimestamp();
 			LastProfile = Anvil.Step(timeStep);
 			long t2 = Stopwatch.GetTimestamp();

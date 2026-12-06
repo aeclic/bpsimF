@@ -35,7 +35,27 @@ namespace Bpsim.Physics
 				if (!mass.HasInfiniteMass)
 				{
 					localTransform.Position = new float3(localTransform.Position.xy, constraint.FixedPosition);
-					localTransform.Rotation = quaternion.Euler(new float3(constraint.FixedAngle, localTransform.Rotation.ToEulerAngles().x));
+					float4 q = localTransform.Rotation.value;
+					// Fast path for the common 2D case (FixedAngle == 0 and small out-of-plane tilt):
+					// project quaternion onto pure Z rotation with a single rsqrt instead of atan2/asin/sin/cos.
+					if (constraint.FixedAngle.x == 0f && constraint.FixedAngle.y == 0f)
+					{
+						float xySq = q.x * q.x + q.y * q.y;
+						float zwSq = q.z * q.z + q.w * q.w;
+						if (xySq <= 1e-4f && zwSq > 1e-6f)
+						{
+							float invLen = math.rsqrt(zwSq);
+							localTransform.Rotation = new quaternion(0f, 0f, q.z * invLen, q.w * invLen);
+						}
+						else
+						{
+							localTransform.Rotation = quaternion.Euler(new float3(0f, 0f, localTransform.Rotation.ToEulerAngles().x));
+						}
+					}
+					else
+					{
+						localTransform.Rotation = quaternion.Euler(new float3(constraint.FixedAngle, localTransform.Rotation.ToEulerAngles().x));
+					}
 					velocity.Linear = new float3(velocity.Linear.xy, 0f);
 					velocity.Angular = new float3(float2.zero, velocity.Angular.z);
 				}
@@ -111,6 +131,10 @@ namespace Bpsim.Physics
 		[Preserve]
 		protected override void OnUpdate()
 		{
+			if (__query_1824520476_0.IsEmptyIgnoreFilter)
+			{
+				return;
+			}
 			ConstraintSystem_18A742C8_LambdaJob_0_Execute();
 		}
 
@@ -127,7 +151,8 @@ namespace Bpsim.Physics
 				__massTypeHandle = __Unity_Physics_PhysicsMass_RO_ComponentTypeHandle,
 				__constraintTypeHandle = __Bpsim_Physics_Constraint2D_RO_ComponentTypeHandle
 			};
-			base.Dependency = InternalCompilerInterface.JobChunkInterface.Schedule(jobData, __query_1824520476_0, base.Dependency);
+			// Per-entity independent projection onto the 2D XY plane: safe and faster in parallel.
+			base.Dependency = InternalCompilerInterface.JobChunkInterface.ScheduleParallel(jobData, __query_1824520476_0, base.Dependency);
 		}
 
 		private void __AssignHandlesImpl(ref SystemState state)

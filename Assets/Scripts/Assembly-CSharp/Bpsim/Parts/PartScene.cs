@@ -7,6 +7,24 @@ namespace Bpsim.Parts
 {
 	public class PartScene : MonoBehaviour
 	{
+		private const string TiledGridShaderResource = "Bpsim/TiledGrid";
+
+		// Unity 9-slice Tiled Continuous generates 4 vertices per tile and caps at 65535 vertices (16383 tiles).
+		// Kept strictly below the limit for the fallback path if the tiled shader is unavailable.
+		private const float MaxSafeTiledCells = 15000f;
+
+		private const float FineGridTileSize = 1f;
+
+		private const float LargeGridTileSize = 50f;
+
+		private static readonly int s_tileSizeId = Shader.PropertyToID("_TileSize");
+
+		private static readonly int s_tileOffsetId = Shader.PropertyToID("_TileOffset");
+
+		private static Material s_gridMaterial;
+
+		private static Material s_largeGridMaterial;
+
 		[SerializeField]
 		private GameObject m_grid;
 
@@ -14,7 +32,16 @@ namespace Bpsim.Parts
 		private GameObject m_largeGrid;
 
 		private SpriteRenderer m_gridRenderer;
+
+		private SpriteRenderer m_largeGridRenderer;
+
+		private Transform m_selectionTransform;
+
 		private Vector2 m_gridSize;
+
+		private bool m_useGpuGrid;
+
+		private bool m_initialized;
 
 		private bool m_gridEnabled;
 
@@ -138,13 +165,78 @@ namespace Bpsim.Parts
 			m_state = new PartSceneState();
 			m_unmanaged = Reference<PartSceneUnmanaged>.Allocate(Allocator.Persistent);
 			m_unmanaged.Value.Initialize(id, world.Unmanaged);
+			m_initialized = true;
+		}
+
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetGridMaterials()
+		{
+			s_gridMaterial = null;
+			s_largeGridMaterial = null;
+		}
+
+		private static bool EnsureGridMaterials()
+		{
+			if (s_gridMaterial != null && s_largeGridMaterial != null)
+			{
+				return true;
+			}
+			Shader shader = Resources.Load<Shader>(TiledGridShaderResource);
+			if (shader == null)
+			{
+				return false;
+			}
+			if (s_gridMaterial == null)
+			{
+				s_gridMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+				s_gridMaterial.SetFloat(s_tileSizeId, FineGridTileSize);
+				s_gridMaterial.SetVector(s_tileOffsetId, new Vector4(0.5f, 0.5f, 0f, 0f));
+			}
+			if (s_largeGridMaterial == null)
+			{
+				s_largeGridMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+				s_largeGridMaterial.SetFloat(s_tileSizeId, LargeGridTileSize);
+				s_largeGridMaterial.SetVector(s_tileOffsetId, new Vector4(0.5f, 0.5f, 0f, 0f));
+			}
+			return true;
+		}
+
+		private static Vector2 GetSpriteLocalSize(SpriteRenderer renderer, Vector2 fallback)
+		{
+			if (renderer != null && renderer.sprite != null)
+			{
+				Vector3 size = renderer.sprite.bounds.size;
+				if (size.x > 0.0001f && size.y > 0.0001f)
+				{
+					return new Vector2(size.x, size.y);
+				}
+			}
+			return fallback;
+		}
+
+		private static void ConfigureGpuGridRenderer(SpriteRenderer renderer, Material material)
+		{
+			if (renderer == null)
+			{
+				return;
+			}
+			renderer.drawMode = SpriteDrawMode.Simple;
+			renderer.sharedMaterial = material;
 		}
 
 		private void Awake()
 		{
 			m_gridEnabled = true;
-			m_gridRenderer = m_grid.GetComponent<SpriteRenderer>();
-			m_gridSize = m_gridRenderer.size;
+			m_gridRenderer = (m_grid != null) ? m_grid.GetComponent<SpriteRenderer>() : null;
+			m_largeGridRenderer = (m_largeGrid != null) ? m_largeGrid.GetComponent<SpriteRenderer>() : null;
+			m_selectionTransform = base.transform.Find("Selection");
+			m_gridSize = (m_gridRenderer != null) ? m_gridRenderer.size : new Vector2(50f, 50f);
+			m_useGpuGrid = EnsureGridMaterials();
+			if (m_useGpuGrid)
+			{
+				ConfigureGpuGridRenderer(m_gridRenderer, s_gridMaterial);
+				ConfigureGpuGridRenderer(m_largeGridRenderer, s_largeGridMaterial);
+			}
 		}
 
 		private void Update()
@@ -154,34 +246,88 @@ namespace Bpsim.Parts
 		private void LateUpdate()
 		{
 			SceneCamera sceneCamera = SceneCamera.Instance;
-			Vector3 position = sceneCamera.transform.position;
-			if (m_state.UseFlatGround && GridVisible && sceneCamera.Camera.orthographicSize < 50f)
+			Camera camera = (sceneCamera != null) ? sceneCamera.Camera : null;
+			if (camera != null)
 			{
-				float height = 2f * sceneCamera.Camera.orthographicSize;
-				Vector2 size = new Vector2(GridCoverage(height * sceneCamera.Camera.aspect), GridCoverage(height));
-				if (m_gridRenderer.size != size) m_gridRenderer.size = size;
-				m_grid.transform.position = new Vector3(Mathf.Round(position.x), Mathf.Round(position.y), m_grid.transform.position.z);
+				Vector3 position = sceneCamera.transform.position;
+				float ortho = camera.orthographicSize;
+				float aspect = camera.aspect;
+				bool validView = float.IsFinite(position.x) && float.IsFinite(position.y)
+					&& float.IsFinite(ortho) && ortho > 0f
+					&& float.IsFinite(aspect) && aspect > 0f;
+				if (validView)
+				{
+					if (m_useGpuGrid)
+					{
+						float viewHeight = 2f * ortho;
+						float viewWidth = viewHeight * aspect;
+						if (m_grid != null && m_gridRenderer != null)
+						{
+							Vector2 spriteSize = GetSpriteLocalSize(m_gridRenderer, Vector2.one);
+							m_grid.transform.position = new Vector3(Mathf.Round(position.x), Mathf.Round(position.y), m_grid.transform.position.z);
+							m_grid.transform.localScale = new Vector3((viewWidth + 4f) / spriteSize.x, (viewHeight + 4f) / spriteSize.y, 1f);
+						}
+						if (m_largeGrid != null && m_largeGridRenderer != null)
+						{
+							Vector2 spriteSize = GetSpriteLocalSize(m_largeGridRenderer, new Vector2(10f, 10f));
+							m_largeGrid.transform.position = new Vector3(Round(position.x, -0.5f, 50f), Round(position.y, -0.5f, 50f), m_largeGrid.transform.position.z);
+							// Add 60 world units margin so the 50-unit snap offset (+-25) never leaves gaps at screen edges.
+							m_largeGrid.transform.localScale = new Vector3((viewWidth + 60f) / spriteSize.x, (viewHeight + 60f) / spriteSize.y, 1f);
+						}
+					}
+					else
+					{
+						bool useFlatGround = m_state != null && m_state.UseFlatGround;
+						if (m_grid != null && m_gridRenderer != null)
+						{
+							if (useFlatGround && GridVisible && ortho < 50f)
+							{
+								float height = 2f * ortho;
+								Vector2 size = ClampSafeTiledSize(new Vector2(GridCoverage(height * aspect), GridCoverage(height)));
+								if (m_gridRenderer.size != size)
+								{
+									m_gridRenderer.size = size;
+								}
+								m_grid.transform.position = new Vector3(Mathf.Round(position.x), Mathf.Round(position.y), m_grid.transform.position.z);
+							}
+							else
+							{
+								Vector2 safeDefault = ClampSafeTiledSize(m_gridSize);
+								if (m_gridRenderer.size != safeDefault)
+								{
+									m_gridRenderer.size = safeDefault;
+								}
+								m_grid.transform.position = new Vector3(Round(position.x, 24.5f, 50f), Round(position.y, 24.5f, 50f), m_grid.transform.position.z);
+							}
+						}
+						if (m_largeGrid != null)
+						{
+							m_largeGrid.transform.position = new Vector3(Round(position.x, -0.5f, 50f), Round(position.y, -0.5f, 50f), m_largeGrid.transform.position.z);
+						}
+					}
+				}
 			}
-			else
-			{
-				if (m_gridRenderer.size != m_gridSize) m_gridRenderer.size = m_gridSize;
-				m_grid.transform.position = new Vector3(Round(position.x, 24.5f, 50f), Round(position.y, 24.5f, 50f), m_grid.transform.position.z);
-			}
-			m_largeGrid.transform.position = new Vector3(Round(position.x, -0.5f, 50f), Round(position.y, -0.5f, 50f), m_largeGrid.transform.position.z);
 			SetGridEnabled();
-			Transform transform = base.transform.Find("Selection");
-			transform.gameObject.SetActive(m_state.HasSelection);
-			if (m_state.HasSelection)
+			if (m_selectionTransform != null && m_state != null)
 			{
-				RectInt selection = m_state.Selection;
-				transform.position = new Vector3((float)selection.xMin + 0.5f * ((float)selection.width - 1f), (float)selection.yMin + 0.5f * ((float)selection.height - 1f), transform.position.z);
-				transform.localScale = new Vector3(selection.width, selection.height, 1f);
+				m_selectionTransform.gameObject.SetActive(m_state.HasSelection);
+				if (m_state.HasSelection)
+				{
+					RectInt selection = m_state.Selection;
+					m_selectionTransform.position = new Vector3((float)selection.xMin + 0.5f * ((float)selection.width - 1f), (float)selection.yMin + 0.5f * ((float)selection.height - 1f), m_selectionTransform.position.z);
+					m_selectionTransform.localScale = new Vector3(selection.width, selection.height, 1f);
+				}
 			}
 		}
 
 		private void OnDestroy()
 		{
-			if (m_world.IsCreated)
+			if (!m_initialized)
+			{
+				return;
+			}
+			m_initialized = false;
+			if (m_world != null && m_world.IsCreated)
 			{
 				m_unmanaged.Value.OnDestroy();
 			}
@@ -191,14 +337,41 @@ namespace Bpsim.Parts
 
 		private void SetGridEnabled()
 		{
+			SceneCamera sceneCamera = SceneCamera.Instance;
+			Camera camera = (sceneCamera != null) ? sceneCamera.Camera : null;
+			if (camera == null)
+			{
+				return;
+			}
 			bool gridVisible = GridVisible;
-			float orthographicSize = SceneCamera.Instance.Camera.orthographicSize;
-			m_grid.SetActive(gridVisible && orthographicSize < 50f);
-			m_largeGrid.SetActive(gridVisible && (!m_state.UseFlatGround || orthographicSize >= 50f));
+			float orthographicSize = camera.orthographicSize;
+			bool useFlatGround = m_state != null && m_state.UseFlatGround;
+			if (m_grid != null)
+			{
+				m_grid.SetActive(gridVisible && orthographicSize < 50f);
+			}
+			if (m_largeGrid != null)
+			{
+				m_largeGrid.SetActive(gridVisible && (!useFlatGround || orthographicSize >= 50f));
+			}
 		}
 
 		// Odd dimensions put the centre of each tile at an integer coordinate.
 		private static float GridCoverage(float span) => 2f * Mathf.Ceil(span * 0.5f) + 3f;
+
+		private static Vector2 ClampSafeTiledSize(Vector2 size)
+		{
+			float w = Mathf.Max(1f, float.IsFinite(size.x) ? size.x : 1f);
+			float h = Mathf.Max(1f, float.IsFinite(size.y) ? size.y : 1f);
+			float area = w * h;
+			if (area > MaxSafeTiledCells)
+			{
+				float scale = Mathf.Sqrt(MaxSafeTiledCells / area);
+				w = Mathf.Max(1f, 2f * Mathf.Floor(w * scale * 0.5f) - 1f);
+				h = Mathf.Max(1f, 2f * Mathf.Floor(h * scale * 0.5f) - 1f);
+			}
+			return new Vector2(w, h);
+		}
 
 		private static float Round(float value, float offset, float scale)
 		{

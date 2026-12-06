@@ -65,6 +65,10 @@ namespace Bpsim.Parts.Simulation
 
 		private ComponentLookup<PhysicsJoint> m_jointLookup;
 
+		private ComponentLookup<PartSceneID> m_sceneIdLookup;
+
+		private ComponentLookup<Egg> m_eggLookup;
+
 		/// <summary>
 		/// 当前蛋的 <see cref="EggEffect" /> 工作副本。所有效果的增删都先在这份
 		/// 临时列表里做，最后一次性写回实体缓冲区 —— 因为还原效果要 <c>RemoveComponent</c> /
@@ -74,15 +78,12 @@ namespace Bpsim.Parts.Simulation
 		private NativeList<EggEffect> m_effects;
 
 		/// <summary>
-		/// 当前蛋所属连通块的成员快照。必须在做任何结构变更（<c>AddComponentData</c> /
-		/// <c>RemoveComponent</c>）之前一次性收集 —— 结构变更会让
-		/// <c>ComponentLookup&lt;PartConnectedComponent&gt;</c> 失效，之后再用它判断
-		/// 「这个部件是否同块」会漏掉一部分成员（实测只有第一个部件被改到）。
+		/// 当前步的「模拟部件 → 连通块索引」O(1) 哈希快照。只在有蛋需要 Bind/Reconcile 时按需填充，
+		/// 取代原先每步无条件全量扫描 + BelongsTo 线性搜索（20k 部件 / 76k 关节下 O(N·J) 会卡 23 秒）。
 		/// </summary>
-		private NativeList<Entity> m_componentParts;
+		private NativeParallelHashMap<Entity, int> m_partComponentMap;
 
-		/// <summary>与 <see cref="m_componentParts" /> 一一对应的连通块索引快照。</summary>
-		private NativeList<int> m_componentIndexes;
+		private NativeParallelHashSet<Entity> m_voidRecorded;
 
 		protected override void OnCreate()
 		{
@@ -106,9 +107,11 @@ namespace Bpsim.Parts.Simulation
 			m_gravityLookup = base.GetComponentLookup<PhysicsGravityFactor>();
 			m_pairLookup = base.GetComponentLookup<PhysicsConstrainedBodyPair>(isReadOnly: true);
 			m_jointLookup = base.GetComponentLookup<PhysicsJoint>();
+			m_sceneIdLookup = base.GetComponentLookup<PartSceneID>(isReadOnly: true);
+			m_eggLookup = base.GetComponentLookup<Egg>(isReadOnly: true);
 			m_effects = new NativeList<EggEffect>(8, Allocator.Persistent);
-			m_componentParts = new NativeList<Entity>(16, Allocator.Persistent);
-			m_componentIndexes = new NativeList<int>(16, Allocator.Persistent);
+			m_partComponentMap = new NativeParallelHashMap<Entity, int>(64, Allocator.Persistent);
+			m_voidRecorded = new NativeParallelHashSet<Entity>(64, Allocator.Persistent);
 		}
 
 		protected override void OnDestroy()
@@ -117,13 +120,13 @@ namespace Bpsim.Parts.Simulation
 			{
 				m_effects.Dispose();
 			}
-			if (m_componentParts.IsCreated)
+			if (m_partComponentMap.IsCreated)
 			{
-				m_componentParts.Dispose();
+				m_partComponentMap.Dispose();
 			}
-			if (m_componentIndexes.IsCreated)
+			if (m_voidRecorded.IsCreated)
 			{
-				m_componentIndexes.Dispose();
+				m_voidRecorded.Dispose();
 			}
 			base.OnDestroy();
 		}
@@ -144,45 +147,78 @@ namespace Bpsim.Parts.Simulation
 			{
 				return;
 			}
-			m_transformLookup.Update(ref base.CheckedStateRef);
-			m_typeLookup.Update(ref base.CheckedStateRef);
-			m_worldLookup.Update(ref base.CheckedStateRef);
-			m_connectedLookup.Update(ref base.CheckedStateRef);
-			m_extensionLookup.Update(ref base.CheckedStateRef);
-			m_velocityLookup.Update(ref base.CheckedStateRef);
-			m_massLookup.Update(ref base.CheckedStateRef);
-			m_colliderLookup.Update(ref base.CheckedStateRef);
-			m_gravityLookup.Update(ref base.CheckedStateRef);
-			m_pairLookup.Update(ref base.CheckedStateRef);
-			m_jointLookup.Update(ref base.CheckedStateRef);
-			Reference<PartSimulatorUnmanaged> simulator = manager.PartSimulator.UnmanagedRef;
-			m_componentParts.Clear();
-			m_componentIndexes.Clear();
-			NativeList<Entity> simulatorParts = simulator.Value.Parts;
-			// 世界上同时存在两份蛋实体：PartScene 里的场景实体，和 InstantiatePartsJob
-			// 拷进模拟器的那一份。m_eggQuery 是世界级查询，两份都会命中，所以必须在这里按
-			// 模拟器部件表过滤。
-			// 不过滤的后果：场景实体的 PartConnectedComponent.Index 与模拟器里的索引毫无关系，
-			// 却会被拿去和 m_componentParts 比对 —— 一旦撞上同一个数字，Alien 蛋就会把"别人的"
-			// 关节写成 ∞，并把原值记进场景实体自己的 EggEffect buffer（模拟器副本永远看不到，
-			// 也就永远还不回来）；等模拟器里那颗蛋真正 Reconcile 时关节已是 ∞，ApplyAlienGlue
-			// 全部跳过（recorded=0），点击关闭时 restoreAll count=0，关节永久松不开。
-			using NativeParallelHashSet<Entity> simulatedParts = new NativeParallelHashSet<Entity>(simulatorParts.Length + 1, Allocator.Temp);
-			for (int k = 0; k < simulatorParts.Length; k++)
+			m_sceneIdLookup.Update(ref base.CheckedStateRef);
+			m_eggLookup.Update(ref base.CheckedStateRef);
+			using NativeArray<Entity> eggs = m_eggQuery.ToEntityArray(Allocator.Temp);
+			// Fast pre-check over the handful of egg entities: skip the 20k-part snapshot entirely when all eggs are idle.
+			bool anyWork = false;
+			bool needComponentMap = false;
+			for (int i = 0; i < eggs.Length; i++)
 			{
-				Entity part = simulatorParts[k];
-				simulatedParts.Add(part);
-				if (m_connectedLookup.HasComponent(part))
+				Entity e = eggs[i];
+				if (!m_sceneIdLookup.TryGetComponent(e, out PartSceneID sid) || sid.Value != PartManager.SimulationSceneID)
 				{
-					m_componentParts.Add(part);
-					m_componentIndexes.Add(m_connectedLookup[part].Index);
+					continue;
+				}
+				if (!m_eggLookup.TryGetComponent(e, out Egg egg))
+				{
+					continue;
+				}
+				if (!egg.Bound)
+				{
+					anyWork = true;
+					needComponentMap = true;
+					continue;
+				}
+				switch (egg.Kind)
+				{
+				case EggKind.Gravity:
+					if (egg.Enabled) anyWork = true;
+					break;
+				case EggKind.Void:
+					if (egg.Enabled || (EntityManager.HasBuffer<EggEffect>(e) && EntityManager.GetBuffer<EggEffect>(e).Length > 0))
+						anyWork = true;
+					break;
+				case EggKind.Massless:
+				case EggKind.Ghost:
+				case EggKind.Alien:
+					if (egg.Applied != egg.Enabled)
+					{
+						anyWork = true;
+						needComponentMap = true;
+					}
+					break;
 				}
 			}
-			using NativeArray<Entity> eggs = m_eggQuery.ToEntityArray(Allocator.Temp);
+			if (!anyWork)
+			{
+				return;
+			}
+			RefreshLookups();
+			Reference<PartSimulatorUnmanaged> simulator = manager.PartSimulator.UnmanagedRef;
+			if (needComponentMap)
+			{
+				NativeList<Entity> simulatorParts = simulator.Value.Parts;
+				m_partComponentMap.Clear();
+				if (m_partComponentMap.Capacity < simulatorParts.Length + 1)
+				{
+					m_partComponentMap.Capacity = math.max(64, simulatorParts.Length + 1);
+				}
+				for (int k = 0; k < simulatorParts.Length; k++)
+				{
+					Entity part = simulatorParts[k];
+					if (m_connectedLookup.TryGetComponent(part, out PartConnectedComponent comp))
+					{
+						m_partComponentMap.TryAdd(part, comp.Index);
+					}
+				}
+			}
 			for (int i = 0; i < eggs.Length; i++)
 			{
 				Entity entity = eggs[i];
-				if (!simulatedParts.Contains(entity) || !EntityManager.HasComponent<Egg>(entity))
+				if (!EntityManager.Exists(entity) || !EntityManager.HasComponent<PartSceneID>(entity)
+					|| EntityManager.GetComponentData<PartSceneID>(entity).Value != PartManager.SimulationSceneID
+					|| !EntityManager.HasComponent<Egg>(entity))
 				{
 					continue;
 				}
@@ -190,6 +226,18 @@ namespace Bpsim.Parts.Simulation
 				if (!egg.Bound)
 				{
 					Bind(entity, ref egg);
+				}
+				bool eggNeedsWork = egg.Kind switch
+				{
+					EggKind.Gravity => egg.Enabled,
+					EggKind.Void => egg.Enabled || EntityManager.GetBuffer<EggEffect>(entity).Length > 0,
+					EggKind.Massless or EggKind.Ghost or EggKind.Alien => egg.Applied != egg.Enabled,
+					_ => false
+				};
+				if (!eggNeedsWork)
+				{
+					EntityManager.SetComponentData(entity, egg);
+					continue;
 				}
 				DynamicBuffer<EggEffect> buffer = EntityManager.GetBuffer<EggEffect>(entity);
 				m_effects.Clear();
@@ -287,6 +335,7 @@ namespace Bpsim.Parts.Simulation
 			float selfMass = 1f / selfInverse;
 			NativeList<Entity> parts = simulator.Value.Parts;
 			float3 reaction = float3.zero;
+			float outerRadiusSq = Egg.GravityOuterRadius * Egg.GravityOuterRadius;
 			for (int i = 0; i < parts.Length; i++)
 			{
 				Entity other = parts[i];
@@ -295,11 +344,12 @@ namespace Bpsim.Parts.Simulation
 					continue;
 				}
 				float3 delta = position - m_worldLookup[other].Position;
-				float distance = math.length(delta);
-				if (distance >= Egg.GravityOuterRadius)
+				float distanceSq = math.lengthsq(delta);
+				if (distanceSq >= outerRadiusSq)
 				{
 					continue;
 				}
+				float distance = math.sqrt(distanceSq);
 				// 无限质量（kinematic / 静态）的刚体推不动：BPSS 里对 kinematic 刚体 AddForce 也是
 				// 无效的，而这里如果按 1/InverseMass 反算质量会得到 1e6，力大 6 个数量级，
 				// 直接把物理世界打到 integrity check 失败（后续所有场景读不到碰撞体）。
@@ -388,11 +438,19 @@ namespace Bpsim.Parts.Simulation
 					effects.RemoveAt(i);
 				}
 			}
+			m_voidRecorded.Clear();
+			for (int i = 0; i < effects.Length; i++)
+			{
+				if (effects[i].Kind == EggEffectKind.VoidCollider)
+				{
+					m_voidRecorded.Add(effects[i].Target);
+				}
+			}
 			NativeList<Entity> parts = simulator.Value.Parts;
 			for (int j = 0; j < parts.Length; j++)
 			{
 				Entity target = parts[j];
-				if (!EntityManager.HasComponent<PhysicsCollider>(target))
+				if (!m_colliderLookup.HasComponent(target) || !m_worldLookup.HasComponent(target))
 				{
 					continue;
 				}
@@ -401,11 +459,14 @@ namespace Bpsim.Parts.Simulation
 				{
 					continue;
 				}
-				if (IsRecorded(effects, EggEffectKind.VoidCollider, target))
+				if (m_voidRecorded.Contains(target))
 				{
 					continue;
 				}
-				DisableCollider(target, EggEffectKind.VoidCollider, effects);
+				if (DisableCollider(target, EggEffectKind.VoidCollider, effects))
+				{
+					m_voidRecorded.Add(target);
+				}
 			}
 		}
 
@@ -469,29 +530,32 @@ namespace Bpsim.Parts.Simulation
 		{
 			NativeList<Entity> parts = simulator.Value.Parts;
 			int added = 0;
-			for (int i = 0; i < parts.Length; i++)
+			using (var ecb = new EntityCommandBuffer(Allocator.Temp))
 			{
-				Entity part = parts[i];
-				// 循环里会 AddComponentData（结构变更），所以不能用缓存的 lookup 判存在性。
-				if (!BelongsTo(part, component) || !EntityManager.HasComponent<PhysicsVelocity>(part))
+				for (int i = 0; i < parts.Length; i++)
 				{
-					continue;
+					Entity part = parts[i];
+					if (!BelongsTo(part, component) || !m_velocityLookup.HasComponent(part))
+					{
+						continue;
+					}
+					if (m_gravityLookup.HasComponent(part))
+					{
+						// 本来就有 PhysicsGravityFactor（非默认值），不改动。
+						continue;
+					}
+					ecb.AddComponent(part, new PhysicsGravityFactor { Value = 0f });
+					effects.Add(new EggEffect
+					{
+						Kind = EggEffectKind.Gravity,
+						Target = part
+					});
+					added++;
 				}
-				if (EntityManager.HasComponent<PhysicsGravityFactor>(part))
+				if (added > 0)
 				{
-					// 本来就有 PhysicsGravityFactor（非默认值），不改动。
-					continue;
+					ecb.Playback(EntityManager);
 				}
-				EntityManager.AddComponentData(part, new PhysicsGravityFactor
-				{
-					Value = 0f
-				});
-				effects.Add(new EggEffect
-				{
-					Kind = EggEffectKind.Gravity,
-					Target = part
-				});
-				added++;
 			}
 			if (added > 0)
 			{
@@ -561,17 +625,20 @@ namespace Bpsim.Parts.Simulation
 			for (int i = 0; i < joints.Length; i++)
 			{
 				Entity jointEntity = joints[i];
-				if (!EntityManager.Exists(jointEntity) || !EntityManager.HasComponent<PhysicsConstrainedBodyPair>(jointEntity) || !EntityManager.HasComponent<PhysicsJoint>(jointEntity))
+				if (!m_pairLookup.TryGetComponent(jointEntity, out PhysicsConstrainedBodyPair pair))
 				{
 					continue;
 				}
-				PhysicsConstrainedBodyPair pair = EntityManager.GetComponentData<PhysicsConstrainedBodyPair>(jointEntity);
 				if (!BelongsTo(pair.EntityA, component) && !BelongsTo(pair.EntityB, component))
 				{
 					continue;
 				}
-				PhysicsJoint joint = EntityManager.GetComponentData<PhysicsJoint>(jointEntity);
+				if (!m_jointLookup.TryGetComponent(jointEntity, out PhysicsJoint joint))
+				{
+					continue;
+				}
 				int count = joint.GetConstraintCount();
+				bool modified = false;
 				for (int c = 0; c < count; c++)
 				{
 					Constraint constraint = joint[c];
@@ -590,8 +657,12 @@ namespace Bpsim.Parts.Simulation
 					});
 					constraint.MaxImpulse = new float3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
 					joint[c] = constraint;
+					modified = true;
 				}
-				EntityManager.SetComponentData(jointEntity, joint);
+				if (modified)
+				{
+					m_jointLookup[jointEntity] = joint;
+				}
 			}
 			UnityEngine.Debug.Log("[EggSystem] alienGlue comp=" + component + " joints=" + joints.Length
 				+ " recorded=" + (effects.Length - recordedBefore) + " total=" + effects.Length);
@@ -613,16 +684,7 @@ namespace Bpsim.Parts.Simulation
 			{
 				return false;
 			}
-			// 查本帧开头拍的快照，而不是 m_connectedLookup —— 后者在
-			// AddComponentData / RemoveComponent 之后就失效了。
-			for (int i = 0; i < m_componentParts.Length; i++)
-			{
-				if (m_componentParts[i] == part)
-				{
-					return m_componentIndexes[i] == component;
-				}
-			}
-			return false;
+			return m_partComponentMap.TryGetValue(part, out int actual) && actual == component;
 		}
 
 		private void ScaleKinetic(Entity part, float factor)
@@ -739,6 +801,8 @@ namespace Bpsim.Parts.Simulation
 			m_gravityLookup.Update(ref base.CheckedStateRef);
 			m_pairLookup.Update(ref base.CheckedStateRef);
 			m_jointLookup.Update(ref base.CheckedStateRef);
+			m_sceneIdLookup.Update(ref base.CheckedStateRef);
+			m_eggLookup.Update(ref base.CheckedStateRef);
 		}
 
 		private void RestoreAll(NativeList<EggEffect> effects)

@@ -67,6 +67,11 @@ namespace Unity.Physics
         /// <param name="numJoints">    Number of joints. </param>
         public void Reset(int numMotions, int numJoints)
         {
+            Reset(numMotions, numJoints, preserveJoints: false);
+        }
+
+        public void Reset(int numMotions, int numJoints, bool preserveJoints)
+        {
             m_NumMotions = numMotions;
             if (m_MotionDatas.Length < m_NumMotions)
             {
@@ -79,14 +84,19 @@ namespace Unity.Physics
                 m_MotionVelocities = new NativeArray<MotionVelocity>(m_NumMotions, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
             }
 
+            bool keep = preserveJoints && m_NumJoints == numJoints && m_Joints.Length >= numJoints && EntityJointIndexMap.Capacity >= numJoints;
             m_NumJoints = numJoints;
             if (m_Joints.Length < m_NumJoints)
             {
                 m_Joints.Dispose();
                 m_Joints = new NativeArray<Joint>(m_NumJoints, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
                 EntityJointIndexMap.Capacity = m_NumJoints;
+                keep = false;
             }
-            EntityJointIndexMap.Clear();
+            if (!keep)
+            {
+                EntityJointIndexMap.Clear();
+            }
         }
 
         /// <summary>   Free internal memory. </summary>

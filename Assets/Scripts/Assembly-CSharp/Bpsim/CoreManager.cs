@@ -26,13 +26,8 @@ namespace Bpsim
 			{
 				Object.Instantiate(prefab).transform.SetParent(base.transform, worldPositionStays: false);
 			}
-			// Unity's mobile default for an unlimited target is 30 FPS, while the
-			// standalone default follows the display refresh rate.  The quality
-			// presets also enable v-sync, which takes precedence over targetFrameRate
-			// on standalone and can make high-refresh displays exceed the intended
-			// cap.  Disable v-sync and use one explicit cap for every player target.
-			QualitySettings.vSyncCount = 0;
-			Application.targetFrameRate = 60;
+			// 应用用户设置的渲染帧率上限（默认 60，0 = 不设限制；同时关闭 v-sync 避免覆盖上限）。
+			InteractionSettings.ApplyTargetFrameRate();
 		}
 
 		private void BuildResources()

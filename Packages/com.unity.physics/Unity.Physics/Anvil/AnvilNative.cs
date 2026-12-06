@@ -630,6 +630,8 @@ namespace Bpsim.Physics.Anvil
 		[DllImport(Library)] internal static extern void anvil_SetBodyCollisionTag(b3WorldId worldId, b3BodyId bodyId, ulong tag, byte refilter);
 		[DllImport(Library)] internal static extern unsafe int anvil_StepAndAccumulate(b3WorldId worldId, float subStep,
 			b3JointId* joints, byte* eventMasks, int count, b3Vec3* linearImpulses, b3Vec3* angularImpulses, b3Profile* profile);
+		[DllImport(Library)] internal static extern unsafe int anvil_StepAndAccumulateEx(b3WorldId worldId, float subStep,
+			b3JointId* joints, byte* eventMasks, int count, b3Vec3* linearImpulses, b3Vec3* angularImpulses, int overwrite, b3Profile* profile);
 		[DllImport(Library)] internal static extern unsafe int anvil_TryStepIntegrated(b3WorldId worldId, float timeStep, int subStepCount,
 			b3JointId* joints, byte* eventMasks, int count, b3Vec3* linearImpulses, b3Vec3* angularImpulses, b3Profile* profile);
 
@@ -640,6 +642,8 @@ namespace Bpsim.Physics.Anvil
 		[DllImport(Library)] public static extern unsafe int anvil_CollectAllContacts(b3WorldId worldId, b3AnvilContact* outContacts, int capacity);
 		[DllImport(Library)] public static extern unsafe void anvil_ReadBatchFast(b3WorldId worldId, b3BodyId* bodies, int count, b3WorldTransform* transforms, b3Vec3* linearVelocities, b3Vec3* angularVelocities);
 		[DllImport(Library)] public static extern unsafe void anvil_WriteBatchFast(b3WorldId worldId, b3BodyId* bodies, int count, b3WorldTransform* transforms, b3Vec3* linearVelocities, b3Vec3* angularVelocities);
+		[DllImport(Library)] internal static extern unsafe void anvil_ApplyGravityBatch(b3WorldId worldId, b3BodyId* bodies, float* gravityFactors, float* invMasses, int count, b3Vec3 gravity, float timeStep, int wake);
+		[DllImport(Library)] internal static extern unsafe void anvil_ReadBatchAndDamp(b3WorldId worldId, b3BodyId* bodies, int count, float* linearFactors, float* angularFactors, b3WorldTransform* transforms, b3Vec3* linearVelocities, b3Vec3* angularVelocities);
 		[DllImport(Library)] public static extern unsafe int anvil_ReadAwakeFast(b3WorldId worldId, b3BodyId* bodies, int count, b3WorldTransform* lastReported, int* outIndices, b3WorldTransform* transforms, b3Vec3* linearVelocities, b3Vec3* angularVelocities, int capacity);
 		[DllImport(Library)] public static extern int anvil_Capabilities();
 		[DllImport(Library)] public static extern unsafe int anvil_CastRayAll(b3WorldId worldId, b3Vec3 origin, b3Vec3 translation, ulong categoryBits, ulong maskBits, b3AnvilRayHit* outHits, int capacity);

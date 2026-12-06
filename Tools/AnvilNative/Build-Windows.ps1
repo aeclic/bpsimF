@@ -35,7 +35,7 @@ try {
     tar.exe -xf $archive -C $build
     if ($LASTEXITCODE -ne 0) { throw 'Box3D extraction failed.' }
     $source = Join-Path $build 'box3d-e77352c'
-    $relative = [IO.Path]::GetRelativePath($workspace, $source).Replace('\', '/')
+    $relative = $source.Substring($workspace.Length).TrimStart('\', '/').Replace('\', '/')
     $patches = @('hinge-wrap.patch')
     if ($SparseWeld) { $patches += 'weld-sparse.patch' }
     $defines = @()

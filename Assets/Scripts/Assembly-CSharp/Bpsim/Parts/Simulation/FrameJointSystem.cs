@@ -37,11 +37,25 @@ namespace Bpsim.Parts.Simulation
 
 			public float ConnectionStrength;
 
+			private struct FrameNode
+			{
+				public Entity Entity;
+				public byte Mask;
+				public int X;
+				public int Y;
+				public int ConnectedComponent;
+				public int BracketComponent;
+			}
+
+			private static long PackCellKey(int cx, int cy)
+			{
+				return ((long)cx << 32) | (uint)cy;
+			}
+
 			public void Execute()
 			{
-				NativeList<(Entity, byte)> nativeList = new NativeList<(Entity, byte)>(256, Allocator.Temp);
-				NativeList<Entity> nativeList2 = new NativeList<Entity>(256, Allocator.Temp);
-				NativeParallelHashMap<Entity, int> nativeParallelHashMap = new NativeParallelHashMap<Entity, int>(256, Allocator.Temp);
+				NativeList<FrameNode> frames = new NativeList<FrameNode>(256, Allocator.Temp);
+				NativeList<int> bracketFrameIndices = new NativeList<int>(256, Allocator.Temp);
 				foreach (Entity part in Parts)
 				{
 					if (RemoteLookup.HasBuffer(part)) continue;
@@ -70,98 +84,155 @@ namespace Bpsim.Parts.Simulation
 					if (typeInfo.BelongsTo(BasePart.BracketFrame))
 					{
 						b |= 8;
-						nativeList2.Add(in value);
+						bracketFrameIndices.Add(frames.Length);
 					}
 					if (b > 0)
 					{
-						nativeList.Add((value, b));
+						frames.Add(new FrameNode
+						{
+							Entity = value,
+							Mask = b,
+							X = partAspect.CoordX,
+							Y = partAspect.CoordY,
+							ConnectedComponent = partAspect.ConnectedComponent,
+							BracketComponent = 0
+						});
 					}
 				}
-				int length = nativeList.Length;
-				for (int i = 0; i < length; i++)
+				int length = frames.Length;
+				if (length < 2)
 				{
-					nativeParallelHashMap[nativeList[i].Item1] = i;
+					frames.Dispose();
+					bracketFrameIndices.Dispose();
+					return;
 				}
-				int length2 = nativeList2.Length;
-				NativeDisjointSet disjointSet = new NativeDisjointSet(length2, Allocator.Temp);
-				for (int j = 0; j < length2; j++)
+				// O(N) 4-connected bracket grouping via integer grid hash instead of O(N^2) all-pairs scan.
+				int bracketCount = bracketFrameIndices.Length;
+				if (bracketCount > 0)
 				{
-					for (int k = j + 1; k < length2; k++)
+					NativeDisjointSet disjointSet = new NativeDisjointSet(bracketCount, Allocator.Temp);
+					NativeParallelMultiHashMap<long, int> bracketGrid = new NativeParallelMultiHashMap<long, int>(math.max(bracketCount * 2, 16), Allocator.Temp);
+					for (int bIdx = 0; bIdx < bracketCount; bIdx++)
 					{
-						Entity entity = nativeList2[j];
-						Entity entity2 = nativeList2[k];
-						PartTransform partTransform = PartTransformLookup[entity];
-						PartTransform partTransform2 = PartTransformLookup[entity2];
-						int num = partTransform2.X - partTransform.X;
-						int num2 = partTransform2.Y - partTransform.Y;
-						if (num * num + num2 * num2 == 1)
+						FrameNode node = frames[bracketFrameIndices[bIdx]];
+						bracketGrid.Add(PackCellKey(node.X, node.Y), bIdx);
+					}
+					for (int bIdx = 0; bIdx < bracketCount; bIdx++)
+					{
+						FrameNode node = frames[bracketFrameIndices[bIdx]];
+						// Check +X and +Y neighbors (symmetric union covers -X and -Y).
+						for (int dir = 0; dir < 2; dir++)
 						{
-							disjointSet.Union(j, k);
+							int nx = node.X + (dir == 0 ? 1 : 0);
+							int ny = node.Y + (dir == 1 ? 1 : 0);
+							long key = PackCellKey(nx, ny);
+							if (bracketGrid.TryGetFirstValue(key, out int otherBracket, out var it))
+							{
+								do
+								{
+									disjointSet.Union(bIdx, otherBracket);
+								}
+								while (bracketGrid.TryGetNextValue(out otherBracket, ref it));
+							}
 						}
 					}
-				}
-				int componentCount;
-				NativeArray<int> componentIndexes = disjointSet.GetComponentIndexes(Allocator.Temp, out componentCount);
-				NativeArray<int> nativeArray = new NativeArray<int>(length, Allocator.Temp);
-				for (int l = 0; l < length2; l++)
-				{
-					int index = nativeParallelHashMap[nativeList2[l]];
-					int value2 = componentIndexes[l];
-					nativeArray[index] = value2;
+					int componentCount;
+					NativeArray<int> componentIndexes = disjointSet.GetComponentIndexes(Allocator.Temp, out componentCount);
+					for (int l = 0; l < bracketCount; l++)
+					{
+						int frameIdx = bracketFrameIndices[l];
+						FrameNode node = frames[frameIdx];
+						node.BracketComponent = componentIndexes[l];
+						frames[frameIdx] = node;
+					}
+					componentIndexes.Dispose();
+					bracketGrid.Dispose();
+					disjointSet.Dispose();
 				}
 				NativeArray<NativeHeap<ComparableTuple<float, int>>> nativeArray2 = new NativeArray<NativeHeap<ComparableTuple<float, int>>>(length, Allocator.Temp);
 				for (int m = 0; m < length; m++)
 				{
 					nativeArray2[m] = new NativeHeap<ComparableTuple<float, int>>(64, Allocator.Temp);
 				}
+				// Spatial hash grid (cell size = 32, matching the max search radius 32):
+				// any pair with distance <= 32 is guaranteed to lie in the same cell or one of its 8 neighbors,
+				// turning the O(N^2) all-pairs scan into O(N * localDensity) with identical pair coverage.
+				const int CellSize = 32;
+				NativeParallelMultiHashMap<long, int> spatialGrid = new NativeParallelMultiHashMap<long, int>(math.max(length * 2, 16), Allocator.Temp);
 				for (int n = 0; n < length; n++)
 				{
-					for (int num3 = n + 1; num3 < length; num3++)
+					FrameNode node = frames[n];
+					int cx = (int)math.floor(node.X / (float)CellSize);
+					int cy = (int)math.floor(node.Y / (float)CellSize);
+					spatialGrid.Add(PackCellKey(cx, cy), n);
+				}
+				for (int n = 0; n < length; n++)
+				{
+					FrameNode nodeA = frames[n];
+					int cx = (int)math.floor(nodeA.X / (float)CellSize);
+					int cy = (int)math.floor(nodeA.Y / (float)CellSize);
+					NativeHeap<ComparableTuple<float, int>> heapA = nativeArray2[n];
+					for (int ox = -1; ox <= 1; ox++)
 					{
-						(Entity, byte) tuple = nativeList[n];
-						(Entity, byte) tuple2 = nativeList[num3];
-						Entity item = tuple.Item1;
-						Entity item2 = tuple2.Item1;
-						PartAspect partAspect2 = PartAspectLookup[item];
-						PartAspect partAspect3 = PartAspectLookup[item2];
-						byte b2 = (byte)(tuple.Item2 & tuple2.Item2);
-						if (b2 == 0 || !(((b2 & 8) > 0) ? (nativeArray[n] == nativeArray[num3]) : (partAspect2.ConnectedComponent == partAspect3.ConnectedComponent)))
+						for (int oy = -1; oy <= 1; oy++)
 						{
-							continue;
-						}
-						float num4 = math.distancesq(new float2(partAspect2.CoordX, partAspect2.CoordY), new float2(partAspect3.CoordX, partAspect3.CoordY));
-						int num5 = (((b2 & 3) > 0) ? 64 : 32);
-						float num6 = (((b2 & 3) > 0) ? 32f : 16f);
-						if (num4 >= 2f && num4 <= num6 * num6)
-						{
-							NativeHeap<ComparableTuple<float, int>> nativeHeap = nativeArray2[n];
-							if (nativeHeap.Count < num5)
+							long cellKey = PackCellKey(cx + ox, cy + oy);
+							if (!spatialGrid.TryGetFirstValue(cellKey, out int num3, out var it))
 							{
-								nativeHeap.Push(new ComparableTuple<float, int>(0f - num4, num3));
+								continue;
 							}
-							else if (num4 < 0f - nativeHeap.Peek().Item1)
+							do
 							{
-								nativeHeap.PopAndPush(new ComparableTuple<float, int>(0f - num4, num3));
+								if (num3 <= n)
+								{
+									continue;
+								}
+								FrameNode nodeB = frames[num3];
+								byte b2 = (byte)(nodeA.Mask & nodeB.Mask);
+								if (b2 == 0 || !(((b2 & 8) > 0) ? (nodeA.BracketComponent == nodeB.BracketComponent) : (nodeA.ConnectedComponent == nodeB.ConnectedComponent)))
+								{
+									continue;
+								}
+								float dx = nodeB.X - nodeA.X;
+								float dy = nodeB.Y - nodeA.Y;
+								float num4 = dx * dx + dy * dy;
+								int num5 = (((b2 & 3) > 0) ? 64 : 32);
+								float num6 = (((b2 & 3) > 0) ? 32f : 16f);
+								if (num4 >= 2f && num4 <= num6 * num6)
+								{
+									if (heapA.Count < num5)
+									{
+										heapA.Push(new ComparableTuple<float, int>(0f - num4, num3));
+									}
+									else if (num4 < 0f - heapA.Peek().Item1)
+									{
+										heapA.PopAndPush(new ComparableTuple<float, int>(0f - num4, num3));
+									}
+									NativeHeap<ComparableTuple<float, int>> heapB = nativeArray2[num3];
+									if (heapB.Count < num5)
+									{
+										heapB.Push(new ComparableTuple<float, int>(0f - num4, n));
+									}
+									else if (num4 < 0f - heapB.Peek().Item1)
+									{
+										heapB.PopAndPush(new ComparableTuple<float, int>(0f - num4, n));
+									}
+									nativeArray2[num3] = heapB;
+								}
 							}
-							NativeHeap<ComparableTuple<float, int>> nativeHeap2 = nativeArray2[num3];
-							if (nativeHeap2.Count < num5)
-							{
-								nativeHeap2.Push(new ComparableTuple<float, int>(0f - num4, n));
-							}
-							else if (num4 < 0f - nativeHeap2.Peek().Item1)
-							{
-								nativeHeap2.PopAndPush(new ComparableTuple<float, int>(0f - num4, n));
-							}
+							while (spatialGrid.TryGetNextValue(out num3, ref it));
 						}
 					}
+					nativeArray2[n] = heapA;
 				}
+				spatialGrid.Dispose();
 				NativeParallelHashSet<ComparableTuple<Entity, Entity>> nativeParallelHashSet = new NativeParallelHashSet<ComparableTuple<Entity, Entity>>(256, Allocator.Temp);
 				for (int num7 = 0; num7 < length; num7++)
 				{
+					Entity item3 = frames[num7].Entity;
 					foreach (ComparableTuple<float, int> unorderedItem in nativeArray2[num7].UnorderedItems)
 					{
-						Entity item3 = nativeList[num7].Item1;
-						Entity item4 = nativeList[unorderedItem.Item2].Item1;
+						Entity item4 = frames[unorderedItem.Item2].Entity;
 						nativeParallelHashSet.Add((item3.Index < item4.Index) ? new ComparableTuple<Entity, Entity>(item3, item4) : new ComparableTuple<Entity, Entity>(item4, item3));
 					}
 				}
@@ -175,11 +246,8 @@ namespace Bpsim.Parts.Simulation
 				{
 					item6.Dispose();
 				}
-				nativeList.Dispose();
-				nativeParallelHashMap.Dispose();
-				nativeList2.Dispose();
-				componentIndexes.Dispose();
-				nativeArray.Dispose();
+				frames.Dispose();
+				bracketFrameIndices.Dispose();
 				nativeArray2.Dispose();
 			}
 		}

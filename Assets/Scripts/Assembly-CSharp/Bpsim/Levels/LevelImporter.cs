@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Bpsim.Optimization.LevelOptimizer;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -39,6 +40,8 @@ namespace Bpsim.Levels
 
 		public readonly List<BlobAssetReference<Collider>> Colliders = new List<BlobAssetReference<Collider>>();
 
+		public LevelOptimizationHandle OptimizationHandle;
+
 		internal void Encapsulate(Vector3 center, Vector3 size)
 		{
 			Bounds bounds = new Bounds(center, size);
@@ -74,6 +77,12 @@ namespace Bpsim.Levels
 		/// even the props (the nearest layer of a level, raw z = -5) stay behind them.
 		/// </summary>
 		public const float DepthOffset = 6f;
+
+		/// <summary>
+		/// Automatically run spatial-chunk static mesh combining, color-only material folding,
+		/// and vertex attribute stripping after importing a level.
+		/// </summary>
+		public static bool EnableAutoOptimization { get; set; } = true;
 
 		private const float PixelsPerWorldUnit = 768f / 20f;
 
@@ -111,6 +120,17 @@ namespace Bpsim.Levels
 				result.TerrainBounds = new Bounds(Vector3.zero, new Vector3(200f * mapScale, 100f * mapScale, 0f));
 				result.HasTerrainBounds = true;
 			}
+			if (EnableAutoOptimization)
+			{
+				LevelOptimizerSettings optSettings = LevelOptimizerSettings.CreatePreset(
+					Application.isMobilePlatform ? LevelOptimizerPreset.MobileAndroid : LevelOptimizerPreset.HighDensity2D);
+				optSettings.PreserveOriginals = true;
+				result.OptimizationHandle = LevelMeshCombiner.Optimize(root, optSettings);
+				if (result.OptimizationHandle != null && result.OptimizationHandle.CombinedChunkCount > 0)
+				{
+					Debug.Log($"[BpsimLevels] LevelOptimizer '{entry.scene}': DrawCalls {result.OptimizationHandle.BeforeReport.EstimatedDrawCalls} -> {result.OptimizationHandle.AfterReport.EstimatedDrawCalls}, SetPass {result.OptimizationHandle.BeforeReport.EstimatedSetPassCalls} -> {result.OptimizationHandle.AfterReport.EstimatedSetPassCalls}, Chunks={result.OptimizationHandle.CombinedChunkCount}, Atlases={result.OptimizationHandle.AtlasCount} ({result.OptimizationHandle.ElapsedMs:F1}ms)");
+				}
+			}
 			return result;
 		}
 
@@ -119,6 +139,11 @@ namespace Bpsim.Levels
 			if (result == null)
 			{
 				return;
+			}
+			if (result.OptimizationHandle != null)
+			{
+				result.OptimizationHandle.Dispose();
+				result.OptimizationHandle = null;
 			}
 			World world = World.DefaultGameObjectInjectionWorld;
 			if (world != null && world.IsCreated)
@@ -143,7 +168,8 @@ namespace Bpsim.Levels
 			result.Colliders.Clear();
 			if (result.Root != null)
 			{
-				UnityEngine.Object.Destroy(result.Root);
+				if (Application.isPlaying) UnityEngine.Object.Destroy(result.Root);
+				else UnityEngine.Object.DestroyImmediate(result.Root);
 				result.Root = null;
 			}
 		}

@@ -110,6 +110,19 @@ namespace Bpsim.UI
 			}
 		}
 
+		// ---- 帧率上限快捷预设 ----
+
+		private static readonly int[] s_frameRatePresetValues = new int[] { 30, 60, 90, 120, 144, 240, 0 };
+
+		private static readonly string[] s_frameRatePresetLabels = new string[]
+		{
+			"30 FPS", "60 FPS", "90 FPS", "120 FPS", "144 FPS", "240 FPS", "无限制", "自定义"
+		};
+
+		private Dropdown m_frameRatePresetDropdown;
+
+		private bool m_syncingFrameRatePreset;
+
 		// ---- Debug 控制台 ----
 
 		private DependencyProxy<DebugConsoleSettings> m_debugConsoleProxy;
@@ -154,11 +167,86 @@ namespace Bpsim.UI
 			AddSettingItems(m_buttonSettingsProxy);
 			m_interactionSettingsProxy = new DependencyProxy<InteractionSettings>(UserSettings.Instance.InteractionSettings);
 			AddSettingItems(m_interactionSettingsProxy);
+			BindFrameRatePresetRow();
 			BindCustomBackground();
 			BindModSection();
 			BindDebugConsoleSection();
 			BuildPalettePicker();
 			UiThemeApplicator.ApplyTo(gameObject);
+		}
+
+		/// <summary>
+		/// 帧率上限快捷下拉（30/60/90/120/144/240/无限制/自定义），与 TargetFrameRate 输入框双向同步。
+		/// </summary>
+		private void BindFrameRatePresetRow()
+		{
+			InteractionSettings settings = UserSettings.Instance?.InteractionSettings;
+			if (settings == null || m_dropdownTemplate == null)
+			{
+				return;
+			}
+			GameObject row = UnityEngine.Object.Instantiate(m_dropdownTemplate);
+			row.SetActive(value: true);
+			row.transform.SetParent(RowParent, worldPositionStays: false);
+			row.transform.Find("Name").GetComponent<Text>().text = "帧率上限预设";
+			Dropdown dropdown = row.transform.Find("Value").GetComponent<Dropdown>();
+			dropdown.options = new List<Dropdown.OptionData>(s_frameRatePresetLabels.Length);
+			for (int i = 0; i < s_frameRatePresetLabels.Length; i++)
+			{
+				dropdown.options.Add(new Dropdown.OptionData(s_frameRatePresetLabels[i]));
+			}
+			m_frameRatePresetDropdown = dropdown;
+			SyncFrameRatePresetDropdown(settings.TargetFrameRate);
+			dropdown.onValueChanged.AddListener(OnFrameRatePresetChanged);
+			settings.PropertyChanged += OnInteractionSettingChanged;
+			m_settingItems.Add(row);
+		}
+
+		private void OnFrameRatePresetChanged(int index)
+		{
+			if (m_syncingFrameRatePreset || index < 0 || index >= s_frameRatePresetValues.Length)
+			{
+				return;
+			}
+			InteractionSettings settings = UserSettings.Instance?.InteractionSettings;
+			if (settings != null)
+			{
+				settings.TargetFrameRate = s_frameRatePresetValues[index];
+			}
+		}
+
+		private void OnInteractionSettingChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
+		{
+			if (e == null || e.PropertyName == nameof(InteractionSettings.TargetFrameRate))
+			{
+				InteractionSettings settings = UserSettings.Instance?.InteractionSettings;
+				if (settings != null)
+				{
+					SyncFrameRatePresetDropdown(settings.TargetFrameRate);
+				}
+			}
+		}
+
+		private void SyncFrameRatePresetDropdown(int targetFrameRate)
+		{
+			if (m_frameRatePresetDropdown == null)
+			{
+				return;
+			}
+			int match = s_frameRatePresetValues.Length; // "自定义"
+			int normalized = targetFrameRate <= 0 ? 0 : targetFrameRate;
+			for (int i = 0; i < s_frameRatePresetValues.Length; i++)
+			{
+				if (s_frameRatePresetValues[i] == normalized)
+				{
+					match = i;
+					break;
+				}
+			}
+			m_syncingFrameRatePreset = true;
+			m_frameRatePresetDropdown.SetValueWithoutNotify(match);
+			m_frameRatePresetDropdown.RefreshShownValue();
+			m_syncingFrameRatePreset = false;
 		}
 
 		/// <summary>
@@ -265,6 +353,7 @@ namespace Bpsim.UI
 				{
 					"ContinuousPlacement" => "长按连续放置",
 					"LevelGridSize" => "关卡网格大小（0.25–4，重载关卡生效）",
+					"TargetFrameRate" => "帧率上限（0 = 不设限制）",
 					"BpleLightSystem" => "BPLE 实体光（光柱 / 光盾 / 光箱）",
 					"BpleSpecialUmbrellas" => "BPLE 特殊雨伞功能",
 					"StableHingePlate" => "稳定化铰链板",
@@ -1176,7 +1265,12 @@ namespace Bpsim.UI
 			}
 			if (m_interactionSettingsProxy != null)
 			{
-				m_interactionSettingsProxy.Source.Unregister();
+				InteractionSettings interactionSettings = m_interactionSettingsProxy.Source;
+				if (interactionSettings != null)
+				{
+					interactionSettings.PropertyChanged -= OnInteractionSettingChanged;
+					interactionSettings.Unregister();
+				}
 				m_interactionSettingsProxy.Unregister();
 			}
 			if (m_backgroundProxy != null)

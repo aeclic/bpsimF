@@ -34,6 +34,18 @@ namespace Bpsim.Parts.Simulation
 		public float3 DiagnosticImpulse { get; private set; }
 		public int DiagnosticStage { get; private set; }
 		public int DiagnosticBodies { get; private set; }
+		private EntityQuery m_driveQuery;
+
+		protected override void OnCreate()
+		{
+			base.OnCreate();
+			m_driveQuery = GetEntityQuery(
+				ComponentType.ReadOnly<MegaPartOffset>(),
+				ComponentType.ReadWrite<PhysicsVelocity>(),
+				ComponentType.ReadOnly<PhysicsMass>(),
+				ComponentType.ReadOnly<LocalTransform>());
+		}
+
 		protected override void OnUpdate()
 		{
 			DiagnosticTicks++;
@@ -63,6 +75,7 @@ namespace Bpsim.Parts.Simulation
 			float3 expectedAngularWorld = MegaStructure.Mirrored ? MegaStructure.MirrorAngularWorld : bodyAngularWorld;
 			quaternion expectedRotation = MegaStructure.Mirrored ? MegaStructure.MirrorRotation : bodyTransform.Rotation;
 			float3 expectedCom = MegaStructure.Mirrored ? MegaStructure.MirrorCenterOfMass : com;
+			float3 expectedPartAngular = math.rotate(math.inverse(expectedRotation), expectedAngularWorld);
 			// 这个系统在 PhysicsInitializeGroup 里跑，也就是「物理步进之前」——正好是记录
 			// 撞击前速度的唯一时机。MegaStructureDamageSystem 在 AfterPhysicsSystemGroup，
 			// 那时速度已经被求解器压扁（实测撞地 20m/s 只剩 0.04），拿它当撞击强度永远不达标。
@@ -72,7 +85,7 @@ namespace Bpsim.Parts.Simulation
 			float3 linearImpulse = float3.zero;
 			float3 angularMomentum = float3.zero;
 			float inverseTotalMass = 1f / math.max(MegaStructure.TotalMass, 0.001f);
-			EntityQuery query = base.GetEntityQuery(ComponentType.ReadWrite<MegaPartOffset>(), ComponentType.ReadWrite<PhysicsVelocity>(), ComponentType.ReadOnly<PhysicsMass>());
+			EntityQuery query = m_driveQuery;
 			DiagnosticBodies = query.CalculateEntityCount();
 			DiagnosticStage = 3;
 			unsafe
@@ -82,22 +95,6 @@ namespace Bpsim.Parts.Simulation
 				// 各 chunk 各自累加到 LinearSums/AngularSums 的独立槽位，最后在主线程归约——
 				// 单个 chunk 一个累加槽，比串行 IJob 快得多（两万个部件的逐实体读写是 cache 友好的顺序访问）。
 				int chunkCount = query.CalculateChunkCountWithoutFiltering();
-				NativeArray<float3> linearSums = new NativeArray<float3>(math.max(chunkCount, 1), Allocator.TempJob);
-				NativeArray<float3> angularSums = new NativeArray<float3>(math.max(chunkCount, 1), Allocator.TempJob);
-				DriveJob driveJob = new DriveJob
-				{
-					Offsets = base.GetComponentTypeHandle<MegaPartOffset>(true),
-					Velocities = base.GetComponentTypeHandle<PhysicsVelocity>(false),
-					Masses = base.GetComponentTypeHandle<PhysicsMass>(true),
-					Transforms = base.GetComponentTypeHandle<LocalTransform>(true),
-					BodyPosition = bodyTransform.Position,
-					BodyRotation = expectedRotation,
-					BodyLinear = expectedLinear,
-					BodyAngularWorld = expectedAngularWorld,
-					CenterOfMass = expectedCom,
-					LinearSums = linearSums,
-					AngularSums = angularSums
-				};
 				if (UnityEngine.Application.isEditor || !BurstCompiler.IsEnabled)
 				{
 					entityManager.CompleteAllTrackedJobs();
@@ -106,37 +103,56 @@ namespace Bpsim.Parts.Simulation
 					foreach (Entity part in MegaStructure.Children)
 					{
 						if (!entityManager.Exists(part) || !entityManager.HasComponent<MegaPartOffset>(part)) continue;
-						MegaPartOffset offset = entityManager.GetComponentData<MegaPartOffset>(part);
 						LocalTransform transform = entityManager.GetComponentData<LocalTransform>(part);
 						PhysicsVelocity velocity = entityManager.GetComponentData<PhysicsVelocity>(part);
-						PhysicsMass mass = entityManager.GetComponentData<PhysicsMass>(part);
-						float3 expected = expectedLinear + math.cross(expectedAngularWorld, transform.Position - expectedCom);
+						float3 arm = transform.Position - expectedCom;
+						float3 expected = expectedLinear + math.cross(expectedAngularWorld, arm);
 						float3 deltaLinear = velocity.Linear - expected;
-						float3 expectedPartAngular = math.rotate(math.inverse(expectedRotation), expectedAngularWorld);
 						float3 deltaAngular = velocity.Angular - expectedPartAngular;
+						if (math.all(deltaLinear == float3.zero) && math.all(deltaAngular == float3.zero)) continue;
+						MegaPartOffset offset = entityManager.GetComponentData<MegaPartOffset>(part);
+						PhysicsMass mass = entityManager.GetComponentData<PhysicsMass>(part);
 						float3 impulse = deltaLinear * math.max(offset.Mass, 1e-5f);
 						linearImpulse += impulse;
-						angularMomentum += math.cross(transform.Position - expectedCom, impulse);
-						float3 inverse = mass.InverseInertia;
-						float3 inertia = new float3(inverse.x > 0 ? 1 / inverse.x : 0,
-							inverse.y > 0 ? 1 / inverse.y : 0, inverse.z > 0 ? 1 / inverse.z : 0);
-						angularMomentum += math.rotate(transform.Rotation, inertia * deltaAngular);
+						angularMomentum += math.cross(arm, impulse);
+						if (math.any(deltaAngular != float3.zero))
+						{
+							float3 inverse = mass.InverseInertia;
+							float3 inertia = new float3(inverse.x > 0 ? 1 / inverse.x : 0,
+								inverse.y > 0 ? 1 / inverse.y : 0, inverse.z > 0 ? 1 / inverse.z : 0);
+							angularMomentum += math.rotate(transform.Rotation, inertia * deltaAngular);
+						}
 						velocity.Linear = expected; velocity.Angular = expectedPartAngular;
 						entityManager.SetComponentData(part, velocity);
 					}
 				}
 				else
 				{
+					NativeArray<float3> linearSums = new NativeArray<float3>(math.max(chunkCount, 1), Allocator.TempJob);
+					NativeArray<float3> angularSums = new NativeArray<float3>(math.max(chunkCount, 1), Allocator.TempJob);
+					DriveJob driveJob = new DriveJob
+					{
+						Offsets = base.GetComponentTypeHandle<MegaPartOffset>(true),
+						Velocities = base.GetComponentTypeHandle<PhysicsVelocity>(false),
+						Masses = base.GetComponentTypeHandle<PhysicsMass>(true),
+						Transforms = base.GetComponentTypeHandle<LocalTransform>(true),
+						BodyLinear = expectedLinear,
+						BodyAngularWorld = expectedAngularWorld,
+						ExpectedPartAngular = expectedPartAngular,
+						CenterOfMass = expectedCom,
+						LinearSums = linearSums,
+						AngularSums = angularSums
+					};
 					base.Dependency = driveJob.ScheduleParallel(query, base.Dependency);
 					base.Dependency.Complete();
+					for (int i = 0; i < chunkCount; i++)
+					{
+						linearImpulse += linearSums[i];
+						angularMomentum += angularSums[i];
+					}
+					linearSums.Dispose();
+					angularSums.Dispose();
 				}
-				for (int i = 0; i < chunkCount; i++)
-				{
-					linearImpulse += linearSums[i];
-					angularMomentum += angularSums[i];
-				}
-				linearSums.Dispose();
-				angularSums.Dispose();
 			}
 			if (math.lengthsq(linearImpulse) <= 1E-09f && math.lengthsq(angularMomentum) <= 1E-09f)
 			{
@@ -180,13 +196,11 @@ namespace Bpsim.Parts.Simulation
 			[ReadOnly]
 			public ComponentTypeHandle<LocalTransform> Transforms;
 
-			public float3 BodyPosition;
-
-			public quaternion BodyRotation;
-
 			public float3 BodyLinear;
 
 			public float3 BodyAngularWorld;
+
+			public float3 ExpectedPartAngular;
 
 			public float3 CenterOfMass;
 
@@ -203,30 +217,37 @@ namespace Bpsim.Parts.Simulation
 					NativeArray<PhysicsVelocity> velocities = chunk.GetNativeArray(ref Velocities);
 					NativeArray<PhysicsMass> masses = chunk.GetNativeArray(ref Masses);
 					NativeArray<LocalTransform> transforms = chunk.GetNativeArray(ref Transforms);
+					float3 expectedAngular = ExpectedPartAngular;
 					for (int i = 0; i < chunk.Count; i++)
 					{
-						MegaPartOffset offset = offsets[i];
 						LocalTransform transform = transforms[i];
 						PhysicsVelocity velocity = velocities[i];
-						float partMass = math.max(offset.Mass, 1E-05f);
+						float3 arm = transform.Position - CenterOfMass;
 						// 期望速度 = 刚体运动学在部件位置上的速度（与 MegaStructure.MirrorToParts 完全一致）。
-						float3 expectedLinear = BodyLinear + math.cross(BodyAngularWorld, transform.Position - CenterOfMass);
+						float3 expectedLinear = BodyLinear + math.cross(BodyAngularWorld, arm);
 						float3 deltaLinear = velocity.Linear - expectedLinear;
-						float3 deltaAngular = velocity.Angular - math.rotate(math.inverse(BodyRotation), BodyAngularWorld);
+						float3 deltaAngular = velocity.Angular - expectedAngular;
+						if (math.all(deltaLinear == float3.zero) && math.all(deltaAngular == float3.zero))
+						{
+							continue;
+						}
+						float partMass = math.max(offsets[i].Mass, 1E-05f);
 						float3 impulse = deltaLinear * partMass;
 						linearTotal += impulse;
-						float3 arm = transform.Position - CenterOfMass;
 						angularTotal += math.cross(arm, impulse);
-						// 角速度增量本身也是力矩贡献：先把局部角冲量转回世界再加进去。
-						float3 localInertiaInverse = masses[i].InverseInertia;
-						float3 inertia = new float3(
-							localInertiaInverse.x > 0f ? 1f / localInertiaInverse.x : 0f,
-							localInertiaInverse.y > 0f ? 1f / localInertiaInverse.y : 0f,
-							localInertiaInverse.z > 0f ? 1f / localInertiaInverse.z : 0f);
-						angularTotal += math.rotate(transform.Rotation, inertia * deltaAngular);
+						if (math.any(deltaAngular != float3.zero))
+						{
+							// 角速度增量本身也是力矩贡献：先把局部角冲量转回世界再加进去。
+							float3 localInertiaInverse = masses[i].InverseInertia;
+							float3 inertia = new float3(
+								localInertiaInverse.x > 0f ? 1f / localInertiaInverse.x : 0f,
+								localInertiaInverse.y > 0f ? 1f / localInertiaInverse.y : 0f,
+								localInertiaInverse.z > 0f ? 1f / localInertiaInverse.z : 0f);
+							angularTotal += math.rotate(transform.Rotation, inertia * deltaAngular);
+						}
 						// 复位成期望值：本步的 delta 已经算进整车冲量，不能留到下一步重复计入。
 						velocity.Linear = expectedLinear;
-						velocity.Angular = math.rotate(math.inverse(BodyRotation), BodyAngularWorld);
+						velocity.Angular = expectedAngular;
 						velocities[i] = velocity;
 					}
 				}
@@ -245,6 +266,17 @@ namespace Bpsim.Parts.Simulation
 	public partial class MegaStructureMirrorSystem : SystemBase
 	{
 		public int DiagnosticTicks { get; private set; }
+		private EntityQuery m_mirrorQuery;
+
+		protected override void OnCreate()
+		{
+			base.OnCreate();
+			m_mirrorQuery = GetEntityQuery(
+				ComponentType.ReadOnly<MegaPartOffset>(),
+				ComponentType.ReadWrite<LocalTransform>(),
+				ComponentType.ReadWrite<PhysicsVelocity>());
+		}
+
 		protected override void OnUpdate()
 		{
 			DiagnosticTicks++;
@@ -278,24 +310,11 @@ namespace Bpsim.Parts.Simulation
 			// 镜像走 IJobChunk 批处理：原来是两万个部件逐个 EntityManager.GetComponentData/SetComponentData
 			// （每部件 3 次托管调用），20k 部件时单步要 20ms 以上，而这里纯粹是数组搬运。
 			// 掉件的部件在 FlushDetachQueue 里已经被移除 MegaPartOffset，所以按组件查询天然排除了它们。
-			EntityQuery query = GetEntityQuery(ComponentType.ReadOnly<MegaPartOffset>(), ComponentType.ReadWrite<LocalTransform>(), ComponentType.ReadWrite<PhysicsVelocity>());
+			EntityQuery query = m_mirrorQuery;
 			if (query.IsEmptyIgnoreFilter)
 			{
 				return;
 			}
-			MirrorJob job = new MirrorJob
-			{
-				Offsets = GetComponentTypeHandle<MegaPartOffset>(isReadOnly: true),
-				Transforms = GetComponentTypeHandle<LocalTransform>(isReadOnly: false),
-				Velocities = GetComponentTypeHandle<PhysicsVelocity>(isReadOnly: false),
-				BodyPosition = bodyTransform.Position,
-				BodyRotation = bodyTransform.Rotation,
-				BodyLinear = bodyVelocity.Linear,
-				BodyAngularLocal = bodyVelocity.Angular,
-				AngularWorld = angularWorld,
-				InverseRotation = inverseRotation,
-				CenterOfMass = com
-			};
 			if (UnityEngine.Application.isEditor || !BurstCompiler.IsEnabled)
 			{
 				entityManager.CompleteAllTrackedJobs();
@@ -303,6 +322,18 @@ namespace Bpsim.Parts.Simulation
 			}
 			else
 			{
+				MirrorJob job = new MirrorJob
+				{
+					Offsets = GetComponentTypeHandle<MegaPartOffset>(isReadOnly: true),
+					Transforms = GetComponentTypeHandle<LocalTransform>(isReadOnly: false),
+					Velocities = GetComponentTypeHandle<PhysicsVelocity>(isReadOnly: false),
+					BodyPosition = bodyTransform.Position,
+					BodyRotation = bodyTransform.Rotation,
+					BodyLinear = bodyVelocity.Linear,
+					MirroredAngular = math.rotate(inverseRotation, bodyVelocity.Angular),
+					AngularWorld = angularWorld,
+					CenterOfMass = com
+				};
 				base.Dependency = job.ScheduleParallel(query, base.Dependency);
 				base.Dependency.Complete();
 			}
@@ -324,11 +355,9 @@ namespace Bpsim.Parts.Simulation
 
 			public float3 BodyLinear;
 
-			public float3 BodyAngularLocal;
+			public float3 MirroredAngular;
 
 			public float3 AngularWorld;
-
-			public quaternion InverseRotation;
 
 			public float3 CenterOfMass;
 
@@ -337,6 +366,7 @@ namespace Bpsim.Parts.Simulation
 				NativeArray<MegaPartOffset> offsets = chunk.GetNativeArray(ref Offsets);
 				NativeArray<LocalTransform> transforms = chunk.GetNativeArray(ref Transforms);
 				NativeArray<PhysicsVelocity> velocities = chunk.GetNativeArray(ref Velocities);
+				float3 mirroredAngular = MirroredAngular;
 				for (int i = 0; i < chunk.Count; i++)
 				{
 					MegaPartOffset offset = offsets[i];
@@ -347,7 +377,7 @@ namespace Bpsim.Parts.Simulation
 					velocities[i] = new PhysicsVelocity
 					{
 						Linear = BodyLinear + math.cross(AngularWorld, transform.Position - CenterOfMass),
-						Angular = math.rotate(InverseRotation, BodyAngularLocal)
+						Angular = mirroredAngular
 					};
 				}
 			}

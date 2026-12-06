@@ -12,20 +12,32 @@ namespace Bpsim.Parts.Circuits
         private readonly List<Link> links = new List<Link>();
         private readonly OptimizedCircuitSimulator solver = new OptimizedCircuitSimulator(0.02);
         private struct Link { public Electrode A, B; }
+        private bool m_dirty = true;
+        private bool m_hasAlwaysDynamic;
         public int ElementCount => elements.Count;
         public int NodeCount => solver.NodeCount;
         public int UnknownCount => solver.UnknownCount;
+
+        public void MarkDirty() { m_dirty = true; }
 
         public void Add(CircuitDevice device)
         {
             Devices.Add(device);
             elements.AddRange(device.Elements);
+            if (device.IsAlwaysDynamic) m_hasAlwaysDynamic = true;
+            m_dirty = true;
         }
 
         public void RefreshElements()
         {
             elements.Clear();
-            for (int i = 0; i < Devices.Count; i++) elements.AddRange(Devices[i].Elements);
+            m_hasAlwaysDynamic = false;
+            for (int i = 0; i < Devices.Count; i++)
+            {
+                elements.AddRange(Devices[i].Elements);
+                if (Devices[i].IsAlwaysDynamic) m_hasAlwaysDynamic = true;
+            }
+            m_dirty = true;
         }
 
         public void Connect(Electrode a, Electrode b)
@@ -33,6 +45,7 @@ namespace Bpsim.Parts.Circuits
             if (a == null || b == null || a == b || a.IsConnected || b.IsConnected) return;
             CircuitFactory.Connect(a, b);
             links.Add(new Link { A = a, B = b });
+            m_dirty = true;
         }
 
         public void DisconnectAll()
@@ -40,19 +53,36 @@ namespace Bpsim.Parts.Circuits
             for (int i = 0; i < links.Count; i++) CircuitFactory.Disconnect(links[i].A, links[i].B);
             links.Clear();
             for (int i = 0; i < Devices.Count; i++) Devices[i].ResetTaps();
+            m_dirty = true;
         }
 
         public void Clear()
         {
             DisconnectAll(); Devices.Clear(); elements.Clear(); solver.Clear();
+            m_hasAlwaysDynamic = false;
+            m_dirty = true;
         }
 
         public void Step(double deltaTime)
         {
+            bool needSolve = m_dirty || m_hasAlwaysDynamic;
+            for (int i = 0; i < Devices.Count; i++)
+            {
+                if (Devices[i].CheckDirtyBeforeStep()) needSolve = true;
+            }
+            if (!needSolve)
+            {
+                return;
+            }
             solver.SetDeltaTime(deltaTime);
             for (int i = 0; i < Devices.Count; i++) Devices[i].BeforeStep();
             solver.Simulate(elements);
-            for (int i = 0; i < Devices.Count; i++) Devices[i].AfterStep(deltaTime);
+            bool nextDirty = false;
+            for (int i = 0; i < Devices.Count; i++)
+            {
+                if (Devices[i].AfterStep(deltaTime)) nextDirty = true;
+            }
+            m_dirty = nextDirty;
         }
     }
 
@@ -85,8 +115,32 @@ namespace Bpsim.Parts.Circuits
         private bool delayHigh;
         private double maxCurrent;
         private byte overloadedPorts;
+        private bool m_hasLastInput;
+        private bool m_lastClosed, m_lastInvalid;
+        private float m_lastValueA, m_lastValueB, m_lastPressure;
+        private int m_lastDisplayValue;
+        private double m_lastWirelessR = double.NaN;
+        internal bool IsAlwaysDynamic => capacitor != null || delay != null;
         public byte DisconnectedPorts => Data.Invalid && (Data.Kind == CircuitKind.Wire || Data.Kind == CircuitKind.Interface || Data.Kind == CircuitKind.Capacitor || Data.Kind == CircuitKind.PowerSource)
             ? (Data.Kind == CircuitKind.Wire && (Data.Index == 1 || Data.Index == 3) && Rotation % 7 == 6 ? Data.BurnedPorts : Data.TerminalMask) : (byte)0;
+
+        internal bool CheckDirtyBeforeStep()
+        {
+            Triggered = false;
+            double wr = WirelessResistance != null ? WirelessResistance.Resistance : 0.0;
+            if (!m_hasLastInput
+                || m_lastClosed != Data.Closed
+                || m_lastInvalid != Data.Invalid
+                || m_lastValueA != Data.ValueA
+                || m_lastValueB != Data.ValueB
+                || m_lastPressure != Data.Pressure
+                || m_lastDisplayValue != Data.DisplayValue
+                || m_lastWirelessR != wr)
+            {
+                return true;
+            }
+            return false;
+        }
 
         public CircuitDevice(CircuitPart data, int rotation = 0, bool flipped = false)
         {
@@ -261,6 +315,14 @@ namespace Bpsim.Parts.Circuits
             Data.SolveFailed = false;
             maxCurrent = 0;
             overloadedPorts = 0;
+            m_hasLastInput = true;
+            m_lastClosed = Data.Closed;
+            m_lastInvalid = Data.Invalid;
+            m_lastValueA = Data.ValueA;
+            m_lastValueB = Data.ValueB;
+            m_lastPressure = Data.Pressure;
+            m_lastDisplayValue = Data.DisplayValue;
+            m_lastWirelessR = WirelessResistance != null ? WirelessResistance.Resistance : 0.0;
             for (int i = 0; i < 4; i++) { Voltages[i] = double.NaN; Currents[i] = 0; Grounded[i] = false; }
             if (toggle != null) toggle.Toggle(Data.Closed && !Data.Invalid);
             if (spdt != null) spdt.Toggle(Data.Closed);
@@ -278,8 +340,11 @@ namespace Bpsim.Parts.Circuits
             if (Data.Kind == CircuitKind.DigitalDisplay && Data.Mode != 0)
                 for (int i = 0; i < 4; i++) SetOutput(i, (Data.DisplayValue & (1 << i)) != 0 ? 10 : 0, 0.01);
         }
-        internal void AfterStep(double dt)
+        internal bool AfterStep(double dt)
         {
+            bool changedNextStep = false;
+            bool prevInvalid = Data.Invalid;
+            byte prevBurned = Data.BurnedPorts;
             int first = -1, second = -1;
             // Keep signed two-terminal readings in LOCAL electrode order through every rotation.
             bool leftFirst = Data.Kind == CircuitKind.Capacitor || Data.IsIndicator;
@@ -311,6 +376,7 @@ namespace Bpsim.Parts.Circuits
                 int next = Logic(Voltages[input1], Grounded[input1]);
                 Triggered = previousLevel >= 0 && next >= 0 && previousLevel != next;
                 previousLevel = next; Data.Invalid = next < 0;
+                if (Triggered) changedNextStep = true;
             }
             if (Data.Kind == CircuitKind.DigitalDisplay && Data.Mode == 0)
             {
@@ -318,27 +384,42 @@ namespace Bpsim.Parts.Circuits
                 for (int i = 0; i < 4; i++) if (Logic(Voltages[WorldDir(i)], Grounded[WorldDir(i)]) == 1) value |= 1 << i;
                 Data.DisplayValue = value;
             }
-            if (Data.Kind == CircuitKind.IntegratedCircuit) UpdateChip(dt);
+            if (Data.Kind == CircuitKind.IntegratedCircuit)
+            {
+                if (UpdateChip(dt)) changedNextStep = true;
+            }
+            if (Data.Invalid != prevInvalid || Data.BurnedPorts != prevBurned) changedNextStep = true;
+            return changedNextStep;
         }
-        private void SetOutput(int local, double voltage, double resistance)
+        private bool SetOutput(int local, double voltage, double resistance)
         {
-            if (outputs == null || outputs[local] == null) return;
-            outputs[local].Potential = voltage; outputs[local].Resistance = resistance;
+            if (outputs == null || outputs[local] == null) return false;
+            var o = outputs[local];
+            if (o.Potential == voltage && o.Resistance == resistance) return false;
+            o.Potential = voltage; o.Resistance = resistance;
+            return true;
         }
-        private void UpdateChip(double dt)
+        private bool UpdateChip(double dt)
         {
             int chip = Data.Index - 22;
             int x = input1 < 0 ? -1 : Logic(Voltages[input1], Grounded[input1]);
             int y = input2 < 0 ? -1 : Logic(Voltages[input2], Grounded[input2]);
-            if (transistor != null) { Data.Invalid = x < 0; transistor.Toggle(x == (chip == 10 ? 1 : 0)); return; }
-            if (chip == 12) { UpdateDiode(); return; }
+            if (transistor != null)
+            {
+                Data.Invalid = x < 0;
+                bool want = x == (chip == 10 ? 1 : 0);
+                bool was = transistor.IsClosed;
+                transistor.Toggle(want);
+                return was != want;
+            }
+            if (chip == 12) { return UpdateDiode(); }
             Data.Invalid = x < 0 || (input2 >= 0 && y < 0);
             if (chip == 13)
             {
                 // Opamp inputs are analog; grounded values outside digital logic range remain valid.
                 Data.Invalid = !Grounded[input1] || !Grounded[input2] || double.IsNaN(Voltages[input1]) || double.IsNaN(Voltages[input2]);
-                if (!Data.Invalid) SetOutput(0, Math.Max(-10, Math.Min(10, (Voltages[input1] - Voltages[input2]) * 1000)), 0.05);
-                return;
+                if (!Data.Invalid) return SetOutput(0, Math.Max(-10, Math.Min(10, (Voltages[input1] - Voltages[input2]) * 1000)), 0.05);
+                return false;
             }
             bool high = delayHigh;
             if (delay != null)
@@ -364,13 +445,18 @@ namespace Bpsim.Parts.Circuits
                     case 8: case 9: high = x == 0 || y == 0; break;
                 }
             }
-            SetOutput(0, high ? 5 : 0, high ? 0.05 : 0);
+            return SetOutput(0, high ? 5 : 0, high ? 0.05 : 0);
         }
-        private void UpdateDiode()
+        private bool UpdateDiode()
         {
+            double prevV = source.Voltage, prevR = source.Resistance;
             int a = WorldDir(2), b = WorldDir(0);
             double current = Currents[a], voltage = Voltages[a] - Voltages[b];
-            if (double.IsNaN(voltage) || double.IsNaN(current)) { source.Voltage = 0; source.Resistance = 50000; return; }
+            if (double.IsNaN(voltage) || double.IsNaN(current))
+            {
+                source.Voltage = 0; source.Resistance = 50000;
+                return prevV != 0 || prevR != 50000;
+            }
             if (current >= 10) voltage = Math.Log(current / 1e-6 + 1) * 0.05;
             else
             {
@@ -384,7 +470,10 @@ namespace Bpsim.Parts.Circuits
                 }
                 voltage = Math.Max(estimate, -0.15); current = 1e-6 * (Math.Exp(voltage / 0.05) - 1);
             }
-            source.Resistance = 0.05 / (current + 1e-6); source.Voltage = voltage - current * source.Resistance;
+            double newR = 0.05 / (current + 1e-6);
+            double newV = voltage - current * newR;
+            source.Resistance = newR; source.Voltage = newV;
+            return Math.Abs(newR - prevR) > 1e-6 * Math.Max(1.0, Math.Abs(prevR)) || Math.Abs(newV - prevV) > 1e-6;
         }
     }
 }

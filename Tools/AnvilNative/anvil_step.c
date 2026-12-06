@@ -21,7 +21,7 @@ ANVIL_EXPORT int anvil_BridgeVersion( void )
 #ifdef ANVIL_INTEGRATED_SUBSTEPS
 	return 3;
 #else
-	return 4;
+	return 5;
 #endif
 }
 
@@ -53,6 +53,7 @@ typedef struct AnvilJointSampling
 	b3Vec3* angular;
 	b3World* world;
 	float h;
+	int overwrite;
 } AnvilJointSampling;
 
 static void anvil_SampleReactionRange( int start, int end, int workerIndex, void* context )
@@ -61,46 +62,91 @@ static void anvil_SampleReactionRange( int start, int end, int workerIndex, void
 	const AnvilJointSampling* sample = context;
 	b3World* world = sample->world;
 	float h = sample->h;
+	int overwrite = sample->overwrite;
 	const b3JointId* ids = sample->ids;
 	const uint8_t* masks = sample->masks;
 	b3Vec3* linear = sample->linear;
 	b3Vec3* angular = sample->angular;
+	b3Joint* jointData = world->joints.data;
+	int jointCount = world->joints.count;
+	uint16_t worldId0 = world->worldId;
+	b3GraphColor* graphColors = world->constraintGraph.colors;
+	b3SolverSet* solverSets = world->solverSets.data;
+
 	for ( int index = start; index < end; ++index )
 	{
 		uint8_t mask = masks[index];
 		if ( mask == 0 )
 		{
+			if ( overwrite )
+			{
+				linear[index] = b3Vec3_zero;
+				angular[index] = b3Vec3_zero;
+			}
 			continue;
 		}
 
 		b3JointId id = ids[index];
-		b3Joint* joint = anvil_ResolveJoint( world, id );
-		if ( joint == NULL )
+		if ( id.index1 <= 0 || id.index1 > jointCount || id.world0 != worldId0 )
 		{
+			if ( overwrite )
+			{
+				linear[index] = b3Vec3_zero;
+				angular[index] = b3Vec3_zero;
+			}
+			continue;
+		}
+		b3Joint* joint = jointData + ( id.index1 - 1 );
+		if ( joint->jointId == B3_NULL_INDEX || joint->generation != id.generation )
+		{
+			if ( overwrite )
+			{
+				linear[index] = b3Vec3_zero;
+				angular[index] = b3Vec3_zero;
+			}
 			continue;
 		}
 
 		if ( joint->type == b3_weldJoint )
 		{
-			b3JointSim* sim = b3GetJointSim( world, joint );
-			if ( mask & 1 )
+			// Inline b3GetJointSim + direct weld impulse read: avoids h * (inv_h * impulse) round-trip.
+			b3JointSim* sim = ( joint->setIndex == b3_awakeSet )
+				? ( graphColors[joint->colorIndex].jointSims.data + joint->localIndex )
+				: ( solverSets[joint->setIndex].jointSims.data + joint->localIndex );
+			if ( overwrite )
 			{
-				linear[index] = b3Add( linear[index], b3MulSV( h, b3GetWeldJointForce( world, sim ) ) );
+				linear[index] = ( mask & 1 ) ? sim->weldJoint.linearImpulse : b3Vec3_zero;
+				angular[index] = ( mask & 2 ) ? sim->weldJoint.angularImpulse : b3Vec3_zero;
 			}
-			if ( mask & 2 )
+			else
 			{
-				angular[index] = b3Add( angular[index], b3MulSV( h, b3GetWeldJointTorque( world, sim ) ) );
+				if ( mask & 1 )
+				{
+					linear[index] = b3Add( linear[index], sim->weldJoint.linearImpulse );
+				}
+				if ( mask & 2 )
+				{
+					angular[index] = b3Add( angular[index], sim->weldJoint.angularImpulse );
+				}
 			}
 		}
 		else
 		{
-			if ( mask & 1 )
+			if ( overwrite )
 			{
-				linear[index] = b3Add( linear[index], b3MulSV( h, b3Joint_GetConstraintForce( id ) ) );
+				linear[index] = ( mask & 1 ) ? b3MulSV( h, b3Joint_GetConstraintForce( id ) ) : b3Vec3_zero;
+				angular[index] = ( mask & 2 ) ? b3MulSV( h, b3Joint_GetConstraintTorque( id ) ) : b3Vec3_zero;
 			}
-			if ( mask & 2 )
+			else
 			{
-				angular[index] = b3Add( angular[index], b3MulSV( h, b3Joint_GetConstraintTorque( id ) ) );
+				if ( mask & 1 )
+				{
+					linear[index] = b3Add( linear[index], b3MulSV( h, b3Joint_GetConstraintForce( id ) ) );
+				}
+				if ( mask & 2 )
+				{
+					angular[index] = b3Add( angular[index], b3MulSV( h, b3Joint_GetConstraintTorque( id ) ) );
+				}
 			}
 		}
 	}
@@ -110,9 +156,9 @@ static void anvil_SampleReactions( b3World* world, float h, void* context )
 {
 	AnvilJointSampling* sample = context;
 	sample->h = h;
-	if ( !world->locked && world->workerCount > 1 && sample->count >= 16384 )
+	if ( !world->locked && world->workerCount > 1 && sample->count >= 4096 )
 	{
-		b3ParallelFor( world, anvil_SampleReactionRange, sample->count, 4096, sample, "Anvil joint reactions" );
+		b3ParallelFor( world, anvil_SampleReactionRange, sample->count, 2048, sample, "Anvil joint reactions" );
 	}
 	else
 	{
@@ -125,7 +171,18 @@ ANVIL_EXPORT int anvil_StepAndAccumulate( b3WorldId worldId, float h, const b3Jo
 {
 	b3World_Step( worldId, h, 1 );
 	b3World* world = b3GetWorldFromId( worldId );
-	AnvilJointSampling sample = { ids, masks, count, linear, angular, world, h };
+	AnvilJointSampling sample = { ids, masks, count, linear, angular, world, h, 0 };
+	*profile = world->profile;
+	anvil_SampleReactions( world, h, &sample );
+	return b3GetIdCount( &world->contactIdPool );
+}
+
+ANVIL_EXPORT int anvil_StepAndAccumulateEx( b3WorldId worldId, float h, const b3JointId* ids, const uint8_t* masks,
+	int count, b3Vec3* linear, b3Vec3* angular, int overwrite, b3Profile* profile )
+{
+	b3World_Step( worldId, h, 1 );
+	b3World* world = b3GetWorldFromId( worldId );
+	AnvilJointSampling sample = { ids, masks, count, linear, angular, world, h, overwrite };
 	*profile = world->profile;
 	anvil_SampleReactions( world, h, &sample );
 	return b3GetIdCount( &world->contactIdPool );
@@ -206,7 +263,7 @@ ANVIL_EXPORT int anvil_TryStepIntegrated( b3WorldId worldId, float timeStep, int
 			return -1;
 		}
 	}
-	AnvilJointSampling sample = { ids, masks, count, linear, angular, world, timeStep / subStepCount };
+	AnvilJointSampling sample = { ids, masks, count, linear, angular, world, timeStep / subStepCount, 0 };
 	world->anvilSampleJoints = count > 0 ? anvil_SampleReactions : NULL;
 	world->anvilJointContext = &sample;
 	b3World_Step( worldId, timeStep, subStepCount );

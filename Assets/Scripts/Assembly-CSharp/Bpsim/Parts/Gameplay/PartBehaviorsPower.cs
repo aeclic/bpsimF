@@ -251,9 +251,23 @@ namespace Bpsim.Parts.Gameplay
 		/// <summary>False restores the old per-umbrella rescan behaviour (for A/B tests).</summary>
 		public static bool Enabled = true;
 
+		private struct SpatialPowerEntry
+		{
+			public Entity Entity;
+			public float3 Position;
+			public float EnginePower;
+			public float Consumption;
+		}
+
 		private static readonly Dictionary<int, Summary> s_map = new Dictionary<int, Summary>();
+		private static readonly List<SpatialPowerEntry> s_spatialEntries = new List<SpatialPowerEntry>();
 		private static int s_token = int.MinValue;
+		private static int s_spatialPosToken = int.MinValue;
 		private static int s_tokenNext;
+		private static PartSimulator s_lastSimulator;
+		private static int s_lastPartCount = -1;
+		private static int s_lastJointCount = -1;
+		private static int s_lastCompCount = -1;
 
 		public static void SetEnabled(bool enabled)
 		{
@@ -262,13 +276,23 @@ namespace Bpsim.Parts.Gameplay
 
 		public static string Status()
 		{
-			return "enabled=" + Enabled + " components=" + s_map.Count + " token=" + s_token + "/" + s_tokenNext;
+			return "enabled=" + Enabled + " components=" + s_map.Count + " spatial=" + s_spatialEntries.Count + " token=" + s_token + "/" + s_tokenNext;
 		}
 
 		/// <summary>Called once per fixed step by PartGameplayManager before ticking behaviours.</summary>
 		public static void AdvanceToken()
 		{
 			s_tokenNext++;
+		}
+
+		public static void Invalidate()
+		{
+			s_lastSimulator = null;
+			s_lastPartCount = -1;
+			s_lastJointCount = -1;
+			s_lastCompCount = -1;
+			s_token = int.MinValue;
+			s_spatialPosToken = int.MinValue;
 		}
 
 		public static bool TryGet(int index, out Summary summary)
@@ -283,17 +307,81 @@ namespace Bpsim.Parts.Gameplay
 			{
 				return false;
 			}
-			if (s_token != s_tokenNext)
-			{
-				Rebuild(manager.PartSimulator.Unmanaged);
-				s_token = s_tokenNext;
-			}
+			EnsureFresh(manager.PartSimulator);
 			return s_map.TryGetValue(index, out summary);
+		}
+
+		/// <summary>
+		/// Sums enginePower and consumption of all power-bearing parts within <paramref name="radius"/> of <paramref name="origin"/>
+		/// using the per-step cached list of power-bearing parts (typically 0..50 entries instead of scanning 20,000 parts per umbrella).
+		/// </summary>
+		public static bool TrySumNearbyPower(float3 origin, float radius, out float enginePower, out float consumption)
+		{
+			enginePower = 0f;
+			consumption = 0f;
+			if (!Enabled)
+			{
+				return false;
+			}
+			PartManager manager = PartManager.Instance;
+			if (manager == null || manager.PartSimulator == null)
+			{
+				return false;
+			}
+			EnsureFresh(manager.PartSimulator);
+			if (s_spatialPosToken != s_tokenNext)
+			{
+				RefreshSpatialPositions();
+				s_spatialPosToken = s_tokenNext;
+			}
+			float radiusSq = radius * radius;
+			for (int i = 0; i < s_spatialEntries.Count; i++)
+			{
+				SpatialPowerEntry entry = s_spatialEntries[i];
+				if (math.distancesq(entry.Position, origin) <= radiusSq)
+				{
+					enginePower += entry.EnginePower;
+					consumption += entry.Consumption;
+				}
+			}
+			return true;
+		}
+
+		private static void EnsureFresh(PartSimulator simObj)
+		{
+			PartSimulatorUnmanaged simulator = simObj.Unmanaged;
+			int parts = simulator.Parts.Length;
+			int joints = simulator.Joints.Length;
+			int comps = simulator.ConnectedComponents.Length;
+			if (s_lastSimulator != simObj || parts != s_lastPartCount || joints != s_lastJointCount || comps != s_lastCompCount)
+			{
+				Rebuild(simulator);
+				s_lastSimulator = simObj;
+				s_lastPartCount = parts;
+				s_lastJointCount = joints;
+				s_lastCompCount = comps;
+				s_token = s_tokenNext;
+				s_spatialPosToken = s_tokenNext;
+			}
+		}
+
+		private static void RefreshSpatialPositions()
+		{
+			for (int i = 0; i < s_spatialEntries.Count; i++)
+			{
+				SpatialPowerEntry entry = s_spatialEntries[i];
+				if (PartGameplayUtil.Alive(entry.Entity))
+				{
+					entry.Position = PartGameplayUtil.Position(entry.Entity);
+					s_spatialEntries[i] = entry;
+				}
+			}
 		}
 
 		private static void Rebuild(PartSimulatorUnmanaged simulator)
 		{
 			s_map.Clear();
+			s_spatialEntries.Clear();
 			EntityManager em = PartGameplayUtil.Em;
 			Unity.Collections.NativeList<Entity> parts = simulator.Parts;
 			for (int i = 0; i < parts.Length; i++)
@@ -310,8 +398,20 @@ namespace Bpsim.Parts.Gameplay
 				if (em.HasComponent<PartExtensionComponent>(candidate))
 				{
 					PartExtensionComponent extension = em.GetComponentData<PartExtensionComponent>(candidate);
-					summary.EnginePower += extension.Value.EnginePower;
-					summary.Consumption += extension.Value.PowerConsumption;
+					float ep = extension.Value.EnginePower;
+					float pc = extension.Value.PowerConsumption;
+					summary.EnginePower += ep;
+					summary.Consumption += pc;
+					if (ep != 0f || pc != 0f)
+					{
+						s_spatialEntries.Add(new SpatialPowerEntry
+						{
+							Entity = candidate,
+							Position = PartGameplayUtil.Position(candidate),
+							EnginePower = ep,
+							Consumption = pc
+						});
+					}
 				}
 				s_map[index] = summary;
 			}
@@ -404,20 +504,28 @@ namespace Bpsim.Parts.Gameplay
 			if (enginePower <= 0f)
 			{
 				float3 origin = PartGameplayUtil.Position(Part);
-				for (int i = 0; i < simulator.Parts.Length; i++)
+				if (ComponentPowerCache.TrySumNearbyPower(origin, 1.8f, out float nearbyPower, out float nearbyConsumption))
 				{
-					Entity candidate = simulator.Parts[i];
-					if (!PartGameplayUtil.Alive(candidate) || !em.HasComponent<PartExtensionComponent>(candidate))
+					enginePower += nearbyPower;
+					consumption += nearbyConsumption;
+				}
+				else
+				{
+					for (int i = 0; i < simulator.Parts.Length; i++)
 					{
-						continue;
+						Entity candidate = simulator.Parts[i];
+						if (!PartGameplayUtil.Alive(candidate) || !em.HasComponent<PartExtensionComponent>(candidate))
+						{
+							continue;
+						}
+						if (math.distance(PartGameplayUtil.Position(candidate), origin) > 1.8f)
+						{
+							continue;
+						}
+						PartExtensionComponent extension = em.GetComponentData<PartExtensionComponent>(candidate);
+						enginePower += extension.Value.EnginePower;
+						consumption += extension.Value.PowerConsumption;
 					}
-					if (math.distance(PartGameplayUtil.Position(candidate), origin) > 1.8f)
-					{
-						continue;
-					}
-					PartExtensionComponent extension = em.GetComponentData<PartExtensionComponent>(candidate);
-					enginePower += extension.Value.EnginePower;
-					consumption += extension.Value.PowerConsumption;
 				}
 			}
 			m_enginePower = enginePower;
@@ -455,14 +563,14 @@ namespace Bpsim.Parts.Gameplay
 
 		public override void Tick(float deltaTime)
 		{
-			// The engine-power aggregation is only filled once the simulation has
-			// stepped, which happens after Begin(), so keep it fresh here.
-			RefreshPower();
-			float3 velocity = PartGameplayUtil.LinearVelocity(Part);
 			if (!Enabled)
 			{
 				return;
 			}
+			// The engine-power aggregation is only filled once the simulation has
+			// stepped, which happens after Begin(), so keep it fresh here.
+			RefreshPower();
+			float3 velocity = PartGameplayUtil.LinearVelocity(Part);
 			m_ticks++;
 			if (velocity.y < -MaxFallSpeed)
 			{
@@ -484,6 +592,7 @@ namespace Bpsim.Parts.Gameplay
 
 		public override string Describe()
 		{
+			RefreshPower();
 			float3 velocity = PartGameplayUtil.LinearVelocity(Part);
 			return "poweredumbrella enabled=" + Enabled + " power=" + m_power.ToString("F2")
 				+ " enginePower=" + m_enginePower.ToString("F1") + " consumption=" + m_consumption.ToString("F1")
@@ -662,39 +771,56 @@ namespace Bpsim.Parts.Gameplay
 			PartSimulatorUnmanaged simulator = manager.PartSimulator.Unmanaged;
 			int index = PartGameplayUtil.ConnectedComponent(part);
 			EntityManager em = PartGameplayUtil.Em;
-			for (int i = 0; i < simulator.Parts.Length; i++)
+			if (ComponentPowerCache.TryGet(index, out ComponentPowerCache.Summary cached))
 			{
-				Entity candidate = simulator.Parts[i];
-				if (!PartGameplayUtil.Alive(candidate) || PartGameplayUtil.ConnectedComponent(candidate) != index)
-				{
-					continue;
-				}
-				componentParts++;
-				if (!em.HasComponent<PartExtensionComponent>(candidate))
-				{
-					continue;
-				}
-				PartExtensionComponent extension = em.GetComponentData<PartExtensionComponent>(candidate);
-				enginePower += extension.Value.EnginePower;
-				consumption += extension.Value.PowerConsumption;
+				enginePower = cached.EnginePower;
+				consumption = cached.Consumption;
+				componentParts = cached.Parts;
 			}
-			if (enginePower <= 0f)
+			else
 			{
-				float3 origin = PartGameplayUtil.Position(part);
-				for (int j = 0; j < simulator.Parts.Length; j++)
+				for (int i = 0; i < simulator.Parts.Length; i++)
 				{
-					Entity candidate = simulator.Parts[j];
-					if (!PartGameplayUtil.Alive(candidate) || !em.HasComponent<PartExtensionComponent>(candidate))
+					Entity candidate = simulator.Parts[i];
+					if (!PartGameplayUtil.Alive(candidate) || PartGameplayUtil.ConnectedComponent(candidate) != index)
 					{
 						continue;
 					}
-					if (math.distance(PartGameplayUtil.Position(candidate), origin) > 1.8f)
+					componentParts++;
+					if (!em.HasComponent<PartExtensionComponent>(candidate))
 					{
 						continue;
 					}
 					PartExtensionComponent extension = em.GetComponentData<PartExtensionComponent>(candidate);
 					enginePower += extension.Value.EnginePower;
 					consumption += extension.Value.PowerConsumption;
+				}
+			}
+			if (enginePower <= 0f)
+			{
+				float3 origin = PartGameplayUtil.Position(part);
+				if (ComponentPowerCache.TrySumNearbyPower(origin, 1.8f, out float nearbyPower, out float nearbyConsumption))
+				{
+					enginePower += nearbyPower;
+					consumption += nearbyConsumption;
+				}
+				else
+				{
+					for (int j = 0; j < simulator.Parts.Length; j++)
+					{
+						Entity candidate = simulator.Parts[j];
+						if (!PartGameplayUtil.Alive(candidate) || !em.HasComponent<PartExtensionComponent>(candidate))
+						{
+							continue;
+						}
+						if (math.distance(PartGameplayUtil.Position(candidate), origin) > 1.8f)
+						{
+							continue;
+						}
+						PartExtensionComponent extension = em.GetComponentData<PartExtensionComponent>(candidate);
+						enginePower += extension.Value.EnginePower;
+						consumption += extension.Value.PowerConsumption;
+					}
 				}
 			}
 			float factor = 0f;

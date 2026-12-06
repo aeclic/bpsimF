@@ -110,29 +110,33 @@ namespace Bpsim.Parts.Simulation
 						localTransforms[i] = localTransform;
 						hasLocalTransform[i] = true;
 					}
-					for (int i = 0; i < count; i++)
+					using (var ecb = new EntityCommandBuffer(Allocator.Temp))
 					{
-						if (!hasLocalTransform[i])
+						for (int i = 0; i < count; i++)
 						{
-							continue;
+							if (!hasLocalTransform[i])
+							{
+								continue;
+							}
+							Entity part = Simulator.Value.Parts[i];
+							LocalTransform localTransform = localTransforms[i];
+							EntityManager.SetComponentData(part, localTransform);
+							if (EntityManager.HasComponent<PostTransformScale>(part))
+								EntityManager.SetComponentData(part, visualScales[i]);
+							else ecb.AddComponent(part, visualScales[i]);
+							if (!EntityManager.HasComponent<PropagateLocalToWorld>(part))
+								ecb.AddComponent<PropagateLocalToWorld>(part);
+							WorldTransform worldTransform = (WorldTransform)localTransform;
+							if (EntityManager.HasComponent<WorldTransform>(part))
+							{
+								EntityManager.SetComponentData(part, worldTransform);
+							}
+							else
+							{
+								ecb.AddComponent(part, worldTransform);
+							}
 						}
-						Entity part = Simulator.Value.Parts[i];
-						LocalTransform localTransform = localTransforms[i];
-						EntityManager.SetComponentData(part, localTransform);
-						if (EntityManager.HasComponent<PostTransformScale>(part))
-							EntityManager.SetComponentData(part, visualScales[i]);
-						else EntityManager.AddComponentData(part, visualScales[i]);
-						if (!EntityManager.HasComponent<PropagateLocalToWorld>(part))
-							EntityManager.AddComponent<PropagateLocalToWorld>(part);
-						WorldTransform worldTransform = (WorldTransform)localTransform;
-						if (EntityManager.HasComponent<WorldTransform>(part))
-						{
-							EntityManager.SetComponentData(part, worldTransform);
-						}
-						else
-						{
-							EntityManager.AddComponentData(part, worldTransform);
-						}
+						ecb.Playback(EntityManager);
 					}
 				}
 				finally

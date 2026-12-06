@@ -12,9 +12,11 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
+using Unity.Jobs;
 using Unity.Mathematics;
 using Unity.Physics;
 using Unity.Physics.Systems;
@@ -114,6 +116,10 @@ namespace Bpsim.Physics.Anvil
 		NativeArray<byte> m_MotionColliderVersions;
 		NativeArray<ulong> m_MotionCollisionTags;
 		NativeArray<MotionProperties> m_MotionProperties;
+		NativeArray<float> m_MotionGravityFactors;
+		NativeArray<float> m_MotionInvMasses;
+		NativeArray<float> m_MotionLinearDampFactors;
+		NativeArray<float> m_MotionAngularDampFactors;
 		NativeArray<byte> m_PendingDamping;
 
 		NativeArray<b3BodyId> m_StaticBodies;
@@ -125,7 +131,8 @@ namespace Bpsim.Physics.Anvil
 		NativeArray<RigidTransform> m_StaticTransforms;
 		List<IntPtr>[] m_StaticMeshHandles = Array.Empty<List<IntPtr>>();
 		int m_BuildingStaticIndex = -1;
-		readonly Dictionary<int, int> m_NativeBodyIndices = new Dictionary<int, int>();
+		int[] m_NativeBodyIndexTable = Array.Empty<int>();
+		NativeArray<byte> m_DirtyFlags;
 		float m_LastTimeStep;
 		float3 m_Gravity = new float3(0f, -9.81f, 0f);
 		bool m_GravityChanged;
@@ -309,7 +316,7 @@ namespace Bpsim.Physics.Anvil
 			m_JointCount = 0;
 			m_FrameContacts.Clear();
 			m_HasSubStepContacts = false;
-			m_NativeBodyIndices.Clear();
+			if (m_NativeBodyIndexTable.Length > 0) Array.Fill(m_NativeBodyIndexTable, -1);
 			m_UploadIndices.Clear();
 			if (m_MotionBodies.IsCreated) UnsafeUtility.MemClear(m_MotionBodies.GetUnsafePtr(), m_MotionBodies.Length * sizeof(b3BodyId));
 			if (m_StaticBodies.IsCreated) UnsafeUtility.MemClear(m_StaticBodies.GetUnsafePtr(), m_StaticBodies.Length * sizeof(b3BodyId));
@@ -328,7 +335,12 @@ namespace Bpsim.Physics.Anvil
 			DisposeArray(ref m_MotionColliderVersions);
 			DisposeArray(ref m_MotionCollisionTags);
 			DisposeArray(ref m_MotionProperties);
+			DisposeArray(ref m_MotionGravityFactors);
+			DisposeArray(ref m_MotionInvMasses);
+			DisposeArray(ref m_MotionLinearDampFactors);
+			DisposeArray(ref m_MotionAngularDampFactors);
 			DisposeArray(ref m_PendingDamping);
+			DisposeArray(ref m_DirtyFlags);
 			DisposeArray(ref m_StaticBodies);
 			DisposeArray(ref m_StaticEntities);
 			DisposeArray(ref m_StaticColliders);
@@ -388,7 +400,12 @@ namespace Bpsim.Physics.Anvil
 			Grow(ref m_MotionColliderVersions, capacity);
 			Grow(ref m_MotionCollisionTags, capacity);
 			Grow(ref m_MotionProperties, capacity);
+			Grow(ref m_MotionGravityFactors, capacity);
+			Grow(ref m_MotionInvMasses, capacity);
+			Grow(ref m_MotionLinearDampFactors, capacity);
+			Grow(ref m_MotionAngularDampFactors, capacity);
 			Grow(ref m_PendingDamping, capacity);
+			Grow(ref m_DirtyFlags, capacity);
 			Grow(ref m_ScratchTransforms, capacity);
 			Grow(ref m_ScratchLinear, capacity);
 			Grow(ref m_ScratchAngular, capacity);
@@ -443,6 +460,132 @@ namespace Bpsim.Physics.Anvil
 			array = next;
 		}
 
+		[BurstCompile]
+		struct ScanDynamicBodiesJob : IJobParallelFor
+		{
+			[NativeDisableUnsafePtrRestriction] public RigidBody* DynamicBodies;
+			[NativeDisableUnsafePtrRestriction] public MotionData* MotionDatas;
+			[NativeDisableUnsafePtrRestriction] public MotionVelocity* MotionVelocities;
+			[NativeDisableUnsafePtrRestriction] public b3BodyId* MotionBodies;
+			[NativeDisableUnsafePtrRestriction] public Entity* MotionEntities;
+			[NativeDisableUnsafePtrRestriction] public IntPtr* MotionColliders;
+			[NativeDisableUnsafePtrRestriction] public float* MotionScales;
+			[NativeDisableUnsafePtrRestriction] public byte* MotionColliderVersions;
+			[NativeDisableUnsafePtrRestriction] public ulong* MotionCollisionTags;
+			[NativeDisableUnsafePtrRestriction] public MotionProperties* Properties;
+			[NativeDisableUnsafePtrRestriction] public byte* PendingDamping;
+			[NativeDisableUnsafePtrRestriction] public b3WorldTransform* LastTransforms;
+			[NativeDisableUnsafePtrRestriction] public b3Vec3* LastLinear;
+			[NativeDisableUnsafePtrRestriction] public b3Vec3* LastAngular;
+			[NativeDisableUnsafePtrRestriction] public byte* DirtyFlags;
+			public byte CheckZeroCollisionTag;
+
+			public void Execute(int i)
+			{
+				RigidBody body = DynamicBodies[i];
+				IntPtr colliderPtr = body.Collider.IsCreated ? (IntPtr)body.Collider.GetUnsafePtr() : IntPtr.Zero;
+				byte colliderVersion = colliderPtr == IntPtr.Zero ? (byte)0 : ((ColliderHeader*)colliderPtr)->Version;
+				if (MotionBodies[i].IsNull || MotionEntities[i] != body.Entity || MotionColliders[i] != colliderPtr
+					|| MotionScales[i] != body.Scale || MotionColliderVersions[i] != colliderVersion
+					|| (CheckZeroCollisionTag != 0 && MotionCollisionTags[i] != 0UL))
+				{
+					DirtyFlags[i] = 2;
+					return;
+				}
+				MotionProperties current = new MotionProperties(MotionDatas[i], MotionVelocities[i]);
+				MotionProperties prev = Properties[i];
+				if (!current.HasSameMass(prev) || current.IsKinematic != prev.IsKinematic || current.GravityFactor != prev.GravityFactor)
+				{
+					DirtyFlags[i] = 2;
+					return;
+				}
+				bool externalChange = NeedsUploadFast(LastTransforms, LastLinear, LastAngular, i, body.WorldFromBody, MotionVelocities[i]);
+				if (externalChange)
+				{
+					DirtyFlags[i] = 3;
+					return;
+				}
+				DirtyFlags[i] = PendingDamping[i] != 0 ? (byte)1 : (byte)0;
+			}
+		}
+
+		[BurstCompile]
+		struct FillDampingFactorsJob : IJobParallelFor
+		{
+			[NativeDisableUnsafePtrRestriction] public MotionData* MotionDatas;
+			[NativeDisableUnsafePtrRestriction] public float* LinearFactors;
+			[NativeDisableUnsafePtrRestriction] public float* AngularFactors;
+			public float LastTimeStep;
+
+			public void Execute(int i)
+			{
+				MotionData md = MotionDatas[i];
+				LinearFactors[i] = math.clamp(1f - md.LinearDamping * LastTimeStep, 0f, 1f);
+				AngularFactors[i] = math.clamp(1f - md.AngularDamping * LastTimeStep, 0f, 1f);
+			}
+		}
+
+		[BurstCompile]
+		struct WriteBackDynamicBodiesJob : IJobParallelFor
+		{
+			[NativeDisableUnsafePtrRestriction] public b3WorldTransform* Transforms;
+			[NativeDisableUnsafePtrRestriction] public b3Vec3* Linear;
+			[NativeDisableUnsafePtrRestriction] public b3Vec3* Angular;
+			[NativeDisableUnsafePtrRestriction] public MotionData* MotionDatas;
+			[NativeDisableUnsafePtrRestriction] public MotionVelocity* MotionVelocities;
+			[NativeDisableUnsafePtrRestriction] public b3WorldTransform* LastTransforms;
+			[NativeDisableUnsafePtrRestriction] public b3Vec3* LastLinear;
+			[NativeDisableUnsafePtrRestriction] public b3Vec3* LastAngular;
+			[NativeDisableUnsafePtrRestriction] public byte* PendingDamping;
+			public float LastTimeStep;
+			public byte Track;
+			public byte PreDamped;
+
+			public void Execute(int i)
+			{
+				b3WorldTransform t = Transforms[i];
+				bool track = Track != 0;
+				if (track && SameTransform(t, LastTransforms[i]) && IsZero(Linear[i]) && IsZero(Angular[i])
+					&& IsZero(LastLinear[i]) && IsZero(LastAngular[i])
+					&& !math.any(MotionVelocities[i].LinearVelocity) && !math.any(MotionVelocities[i].AngularVelocity))
+				{
+					PendingDamping[i] = 0;
+					return;
+				}
+				RigidTransform worldFromBody = new RigidTransform(
+					new quaternion(t.q.x, t.q.y, t.q.z, t.q.w),
+					new float3(t.p.x, t.p.y, t.p.z));
+
+				MotionData md = MotionDatas[i];
+				md.WorldFromMotion = math.mul(worldFromBody, md.BodyFromMotion);
+				MotionDatas[i] = md;
+
+				MotionVelocity mv = MotionVelocities[i];
+				float3 rawLinear = new float3(Linear[i].x, Linear[i].y, Linear[i].z);
+				float3 rawAngular = math.rotate(math.inverse(md.WorldFromMotion.rot), new float3(Angular[i].x, Angular[i].y, Angular[i].z));
+				if (PreDamped != 0)
+				{
+					mv.LinearVelocity = rawLinear;
+					mv.AngularVelocity = rawAngular;
+					PendingDamping[i] = 0;
+				}
+				else
+				{
+					mv.LinearVelocity = rawLinear * math.clamp(1f - md.LinearDamping * LastTimeStep, 0f, 1f);
+					mv.AngularVelocity = rawAngular * math.clamp(1f - md.AngularDamping * LastTimeStep, 0f, 1f);
+					PendingDamping[i] = (byte)(math.any(mv.LinearVelocity != rawLinear) || math.any(mv.AngularVelocity != rawAngular) ? 1 : 0);
+				}
+				MotionVelocities[i] = mv;
+
+				if (track)
+				{
+					LastTransforms[i] = t;
+					LastLinear[i] = ToVec3(mv.LinearVelocity);
+					LastAngular[i] = ToVec3(mv.AngularVelocity);
+				}
+			}
+		}
+
 		// ── 同步：PhysicsWorld → box3d ──────────────────────────────────────────
 
 		/// <summary>
@@ -451,10 +594,10 @@ namespace Bpsim.Physics.Anvil
 		/// </summary>
 		public int SyncToNative(ref PhysicsWorld world)
 		{
-			return SyncToNative(ref world, getCollisionTag: null);
+			return SyncToNative(ref world, getCollisionTag: null, collisionTagsUnchanged: false);
 		}
 
-		public int SyncToNative(ref PhysicsWorld world, Func<Entity, AnvilCollisionTag> getCollisionTag)
+		public int SyncToNative(ref PhysicsWorld world, Func<Entity, AnvilCollisionTag> getCollisionTag, bool collisionTagsUnchanged = false)
 		{
 			if (!m_Created) Create();
 			if (!SupportsCollisionTags) getCollisionTag = null;
@@ -489,6 +632,8 @@ namespace Bpsim.Physics.Anvil
 			byte* motionColliderVersions = (byte*)m_MotionColliderVersions.GetUnsafePtr();
 			ulong* motionCollisionTags = (ulong*)m_MotionCollisionTags.GetUnsafePtr();
 			MotionProperties* properties = (MotionProperties*)m_MotionProperties.GetUnsafePtr();
+			float* motionGravityFactors = (float*)m_MotionGravityFactors.GetUnsafePtr();
+			float* motionInvMasses = (float*)m_MotionInvMasses.GetUnsafePtr();
 			byte* pendingDamping = (byte*)m_PendingDamping.GetUnsafePtr();
 			b3WorldTransform* scratchTransforms = (b3WorldTransform*)m_ScratchTransforms.GetUnsafePtr();
 			b3Vec3* scratchLinear = (b3Vec3*)m_ScratchLinear.GetUnsafePtr();
@@ -496,6 +641,125 @@ namespace Bpsim.Physics.Anvil
 			bool topologyChanged = numDynamic != m_MotionCount || numStatic != m_StaticCount;
 
 			int writable = 0;
+			bool useParallelScan = (getCollisionTag == null || collisionTagsUnchanged) && trackLast && numDynamic == m_MotionCount && numDynamic >= 512;
+			if (useParallelScan)
+			{
+				byte* dirtyFlags = (byte*)m_DirtyFlags.GetUnsafePtr();
+				var scanJob = new ScanDynamicBodiesJob
+				{
+					DynamicBodies = dynamicBodies,
+					MotionDatas = motionDatas,
+					MotionVelocities = motionVelocities,
+					MotionBodies = motionBodies,
+					MotionEntities = motionEntities,
+					MotionColliders = motionColliders,
+					MotionScales = motionScales,
+					MotionColliderVersions = motionColliderVersions,
+					MotionCollisionTags = motionCollisionTags,
+					Properties = properties,
+					PendingDamping = pendingDamping,
+					LastTransforms = lastTransforms,
+					LastLinear = lastLinearArr,
+					LastAngular = lastAngularArr,
+					DirtyFlags = dirtyFlags,
+					CheckZeroCollisionTag = (byte)(getCollisionTag == null ? 1 : 0)
+				};
+				scanJob.Schedule(numDynamic, 256).Complete();
+
+				int i = 0;
+				while (i < numDynamic)
+				{
+					while (i + 8 <= numDynamic && *(ulong*)(dirtyFlags + i) == 0UL) i += 8;
+					if (i >= numDynamic) break;
+					byte flag = dirtyFlags[i];
+					if (flag == 0) { i++; continue; }
+
+					RigidBody body = dynamicBodies[i];
+					if (flag == 1 || flag == 3)
+					{
+						if (flag == 3) AnvilNative.b3Body_SetAwake(motionBodies[i], 1);
+						m_UploadIndices.Add(i);
+						scratchTransforms[writable] = ToWorldTransform(body.WorldFromBody);
+						scratchLinear[writable] = ToVec3(motionVelocities[i].LinearVelocity);
+						scratchAngular[writable] = ToVec3(math.rotate(motionDatas[i].WorldFromMotion.rot, motionVelocities[i].AngularVelocity));
+						pendingDamping[i] = 0;
+						writable++;
+						i++;
+						continue;
+					}
+
+					// flag == 2: rare property change or body rebuild
+					IntPtr colliderPtr = body.Collider.IsCreated ? (IntPtr)body.Collider.GetUnsafePtr() : IntPtr.Zero;
+					byte colliderVersion = colliderPtr == IntPtr.Zero ? (byte)0 : ((ColliderHeader*)colliderPtr)->Version;
+					MotionProperties current = new MotionProperties(motionDatas[i], motionVelocities[i]);
+					ulong collisionTag = getCollisionTag?.Invoke(body.Entity).Packed ?? 0UL;
+					if (!motionBodies[i].IsNull && motionEntities[i] == body.Entity && motionColliders[i] == colliderPtr
+						&& motionScales[i] == body.Scale && motionColliderVersions[i] == colliderVersion)
+					{
+						if (motionCollisionTags[i] != collisionTag)
+						{
+							AnvilNative.anvil_SetBodyCollisionTag(m_WorldId, motionBodies[i], collisionTag, 1);
+							motionCollisionTags[i] = collisionTag;
+						}
+						bool massChanged = !current.HasSameMass(properties[i]);
+						if (current.IsKinematic != properties[i].IsKinematic)
+							AnvilNative.b3Body_SetType(motionBodies[i], (int)(current.IsKinematic ? b3BodyType.b3_kinematicBody : b3BodyType.b3_dynamicBody));
+						if (massChanged)
+						{
+							ApplyMass(motionBodies[i], motionDatas[i], motionVelocities[i]);
+							AnvilNative.b3Body_SetAwake(motionBodies[i], 1);
+						}
+						if (current.GravityFactor != properties[i].GravityFactor)
+						{
+							AnvilNative.b3Body_SetGravityScale(motionBodies[i], current.GravityFactor);
+							AnvilNative.b3Body_SetAwake(motionBodies[i], 1);
+						}
+						properties[i] = current;
+						motionGravityFactors[i] = current.GravityFactor;
+						motionInvMasses[i] = current.InverseMass;
+						bool externalChange = NeedsUploadFast(lastTransforms, lastLinearArr, lastAngularArr, i, body.WorldFromBody, motionVelocities[i]);
+						if (massChanged || pendingDamping[i] != 0 || externalChange)
+						{
+							if (externalChange) AnvilNative.b3Body_SetAwake(motionBodies[i], 1);
+							m_UploadIndices.Add(i);
+							scratchTransforms[writable] = ToWorldTransform(body.WorldFromBody);
+							scratchLinear[writable] = ToVec3(motionVelocities[i].LinearVelocity);
+							scratchAngular[writable] = ToVec3(math.rotate(motionDatas[i].WorldFromMotion.rot, motionVelocities[i].AngularVelocity));
+							pendingDamping[i] = 0;
+							writable++;
+						}
+					}
+					else
+					{
+						if (!motionBodies[i].IsNull)
+						{
+							if (AnvilNative.b3Body_IsValid(motionBodies[i]) != 0)
+								AnvilNative.b3DestroyBody(motionBodies[i]);
+							motionBodies[i] = default;
+						}
+						b3BodyId id = CreateDynamicBody(body, motionDatas[i], motionVelocities[i]);
+						if (collisionTag != 0UL) AnvilNative.anvil_SetBodyCollisionTag(m_WorldId, id, collisionTag, 0);
+						topologyChanged = true;
+						motionBodies[i] = id;
+						motionEntities[i] = body.Entity;
+						motionColliders[i] = colliderPtr;
+						motionScales[i] = body.Scale;
+						motionColliderVersions[i] = colliderVersion;
+						motionCollisionTags[i] = collisionTag;
+						properties[i] = current;
+						motionGravityFactors[i] = current.GravityFactor;
+						motionInvMasses[i] = current.InverseMass;
+						pendingDamping[i] = 0;
+						m_UploadIndices.Add(i);
+						scratchTransforms[writable] = ToWorldTransform(body.WorldFromBody);
+						scratchLinear[writable] = ToVec3(motionVelocities[i].LinearVelocity);
+						scratchAngular[writable] = ToVec3(math.rotate(motionDatas[i].WorldFromMotion.rot, motionVelocities[i].AngularVelocity));
+						writable++;
+					}
+					i++;
+				}
+			}
+			else
 			for (int i = 0; i < numDynamic; i++)
 			{
 				RigidBody body = dynamicBodies[i];
@@ -526,6 +790,8 @@ namespace Bpsim.Physics.Anvil
 						AnvilNative.b3Body_SetAwake(motionBodies[i], 1);
 					}
 					properties[i] = current;
+					motionGravityFactors[i] = current.GravityFactor;
+					motionInvMasses[i] = current.InverseMass;
 					bool externalChange = !trackLast
 						|| NeedsUploadFast(lastTransforms, lastLinearArr, lastAngularArr, i, body.WorldFromBody, motionVelocities[i]);
 					if (massChanged || pendingDamping[i] != 0 || !trackLast
@@ -562,6 +828,8 @@ namespace Bpsim.Physics.Anvil
 				motionColliderVersions[i] = colliderVersion;
 				motionCollisionTags[i] = collisionTag;
 				properties[i] = current;
+				motionGravityFactors[i] = current.GravityFactor;
+				motionInvMasses[i] = current.InverseMass;
 				pendingDamping[i] = 0;
 
 				m_UploadIndices.Add(i);
@@ -666,11 +934,18 @@ namespace Bpsim.Physics.Anvil
 			{
 				m_JointBodiesChanged = true;
 				// Native IDs are pool handles, not PhysicsWorld array ordinals (F108).
-				m_NativeBodyIndices.Clear();
+				int maxId = 0;
 				for (int i = 0; i < numDynamic; i++)
-					if (!motionBodies[i].IsNull) m_NativeBodyIndices[motionBodies[i].index1] = i;
+					if (!motionBodies[i].IsNull && motionBodies[i].index1 > maxId) maxId = motionBodies[i].index1;
 				for (int i = 0; i < numStatic; i++)
-					if (!staticBodyIds[i].IsNull) m_NativeBodyIndices[staticBodyIds[i].index1] = numDynamic + i;
+					if (!staticBodyIds[i].IsNull && staticBodyIds[i].index1 > maxId) maxId = staticBodyIds[i].index1;
+				if (m_NativeBodyIndexTable.Length <= maxId)
+					m_NativeBodyIndexTable = new int[math.max(256, math.ceilpow2(maxId + 1))];
+				Array.Fill(m_NativeBodyIndexTable, -1);
+				for (int i = 0; i < numDynamic; i++)
+					if (!motionBodies[i].IsNull) m_NativeBodyIndexTable[motionBodies[i].index1] = i;
+				for (int i = 0; i < numStatic; i++)
+					if (!staticBodyIds[i].IsNull) m_NativeBodyIndexTable[staticBodyIds[i].index1] = numDynamic + i;
 			}
 			return numDynamic;
 		}
@@ -1077,20 +1352,34 @@ namespace Bpsim.Physics.Anvil
 			bool hasGravity = math.any(m_Gravity != float3.zero);
 			MotionProperties* motionProperties = m_MotionCount > 0 ? (MotionProperties*)m_MotionProperties.GetUnsafePtr() : null;
 			b3BodyId* motionBodies = m_MotionCount > 0 ? (b3BodyId*)m_MotionBodies.GetUnsafePtr() : null;
-			for (int i = 0; (hasGravity || m_GravityChanged) && i < m_MotionCount; i++)
+			bool hasV5 = NativeBridgeVersion >= 5;
+			if ((hasGravity || m_GravityChanged) && m_MotionCount > 0)
 			{
-				MotionProperties properties = motionProperties[i];
-				if (properties.InverseMass <= 0f || properties.GravityFactor == 0f) continue;
-				if (m_GravityChanged) AnvilNative.b3Body_SetAwake(motionBodies[i], 1);
-				if (hasGravity)
+				if (hasV5)
 				{
-					float3 impulse = m_Gravity * (timeStep * properties.GravityFactor / properties.InverseMass);
-					// Do not wake resting bodies solely to reapply their balanced gravity load.
-					AnvilNative.b3Body_ApplyLinearImpulseToCenter(motionBodies[i], ToVec3(impulse), 0);
+					float* gFactors = (float*)m_MotionGravityFactors.GetUnsafePtr();
+					float* invMasses = (float*)m_MotionInvMasses.GetUnsafePtr();
+					AnvilNative.anvil_ApplyGravityBatch(m_WorldId, motionBodies, gFactors, invMasses, m_MotionCount,
+						ToVec3(m_Gravity), timeStep, m_GravityChanged ? 1 : 0);
+				}
+				else
+				{
+					for (int i = 0; i < m_MotionCount; i++)
+					{
+						MotionProperties properties = motionProperties[i];
+						if (properties.InverseMass <= 0f || properties.GravityFactor == 0f) continue;
+						if (m_GravityChanged) AnvilNative.b3Body_SetAwake(motionBodies[i], 1);
+						if (hasGravity)
+						{
+							float3 impulse = m_Gravity * (timeStep * properties.GravityFactor / properties.InverseMass);
+							// Do not wake resting bodies solely to reapply their balanced gravity load.
+							AnvilNative.b3Body_ApplyLinearImpulseToCenter(motionBodies[i], ToVec3(impulse), 0);
+						}
+					}
 				}
 			}
 			m_GravityChanged = false;
-			if (m_JointCount > 0)
+			if (m_JointCount > 0 && !hasV5)
 			{
 				UnsafeUtility.MemClear(m_JointLinearImpulse.GetUnsafePtr(), m_JointCount * sizeof(float3));
 				UnsafeUtility.MemClear(m_JointAngularImpulse.GetUnsafePtr(), m_JointCount * sizeof(float3));
@@ -1122,7 +1411,13 @@ namespace Bpsim.Physics.Anvil
 			for (int subStep = 0; subStep < SubStepCount; subStep++)
 			{
 				b3Profile subProfile;
-				if (batched)
+				if (hasV5)
+				{
+					int contactCount = AnvilNative.anvil_StepAndAccumulateEx(m_WorldId, h, jointIds, eventMasks, m_JointCount,
+						(b3Vec3*)linearImpulses, (b3Vec3*)angularImpulses, subStep == 0 ? 1 : 0, &subProfile);
+					if (m_HasSubStepContacts && contactCount > 0) CollectSubStepContacts(contactCount);
+				}
+				else if (batched)
 				{
 					int contactCount = AnvilNative.anvil_StepAndAccumulate(m_WorldId, h, jointIds, eventMasks, m_JointCount,
 						(b3Vec3*)linearImpulses, (b3Vec3*)angularImpulses, &subProfile);
@@ -1197,19 +1492,68 @@ namespace Bpsim.Physics.Anvil
 			b3WorldTransform* transforms = (b3WorldTransform*)m_ScratchTransforms.GetUnsafePtr();
 			b3Vec3* linear = (b3Vec3*)m_ScratchLinear.GetUnsafePtr();
 			b3Vec3* angular = (b3Vec3*)m_ScratchAngular.GetUnsafePtr();
-			// Read sleeping velocities too: a sleep transition can zero velocity without changing
-			// the last reported pose. Omitting it leaves stale ECS momentum and damping state.
-			AnvilNative.anvil_ReadBatchFast(m_WorldId, bodies, numDynamic, transforms, linear, angular);
-
-			// 裸指针批量写回：NativeArray 索引器每次访问都要过一遍 job safety 检查，
-			// 2000 个刚体 x 约 7 次访问 = 1.4 万次原子检查，实测就要 1 ms 量级。
 			MotionData* motionDatas = (MotionData*)world.MotionDatas.GetUnsafePtr();
 			MotionVelocity* motionVelocities = (MotionVelocity*)world.MotionVelocities.GetUnsafePtr();
+
+			bool preDamped = NativeBridgeVersion >= 5;
+			if (preDamped)
+			{
+				float* linFactors = (float*)m_MotionLinearDampFactors.GetUnsafePtr();
+				float* angFactors = (float*)m_MotionAngularDampFactors.GetUnsafePtr();
+				if (numDynamic >= 512)
+				{
+					new FillDampingFactorsJob
+					{
+						MotionDatas = motionDatas,
+						LinearFactors = linFactors,
+						AngularFactors = angFactors,
+						LastTimeStep = m_LastTimeStep
+					}.Schedule(numDynamic, 256).Complete();
+				}
+				else
+				{
+					for (int i = 0; i < numDynamic; i++)
+					{
+						MotionData md = motionDatas[i];
+						linFactors[i] = math.clamp(1f - md.LinearDamping * m_LastTimeStep, 0f, 1f);
+						angFactors[i] = math.clamp(1f - md.AngularDamping * m_LastTimeStep, 0f, 1f);
+					}
+				}
+				AnvilNative.anvil_ReadBatchAndDamp(m_WorldId, bodies, numDynamic, linFactors, angFactors, transforms, linear, angular);
+			}
+			else
+			{
+				// Read sleeping velocities too: a sleep transition can zero velocity without changing
+				// the last reported pose. Omitting it leaves stale ECS momentum and damping state.
+				AnvilNative.anvil_ReadBatchFast(m_WorldId, bodies, numDynamic, transforms, linear, angular);
+			}
+
 			bool track = m_LastTransforms.IsCreated && m_LastTransforms.Length >= numDynamic;
 			b3WorldTransform* lastTransforms = track ? (b3WorldTransform*)m_LastTransforms.GetUnsafePtr() : null;
 			b3Vec3* lastLinear = track ? (b3Vec3*)m_LastLinear.GetUnsafePtr() : null;
 			b3Vec3* lastAngular = track ? (b3Vec3*)m_LastAngular.GetUnsafePtr() : null;
 			byte* pendingDamping = (byte*)m_PendingDamping.GetUnsafePtr();
+
+			if (numDynamic >= 512)
+			{
+				var writeBackJob = new WriteBackDynamicBodiesJob
+				{
+					Transforms = transforms,
+					Linear = linear,
+					Angular = angular,
+					MotionDatas = motionDatas,
+					MotionVelocities = motionVelocities,
+					LastTransforms = lastTransforms,
+					LastLinear = lastLinear,
+					LastAngular = lastAngular,
+					PendingDamping = pendingDamping,
+					LastTimeStep = m_LastTimeStep,
+					Track = (byte)(track ? 1 : 0),
+					PreDamped = (byte)(preDamped ? 1 : 0)
+				};
+				writeBackJob.Schedule(numDynamic, 256).Complete();
+				return;
+			}
 
 			for (int i = 0; i < numDynamic; i++)
 			{
@@ -1234,12 +1578,21 @@ namespace Bpsim.Physics.Anvil
 				MotionVelocity mv = motionVelocities[i];
 				float3 rawLinear = new float3(linear[i].x, linear[i].y, linear[i].z);
 				float3 rawAngular = math.rotate(math.inverse(md.WorldFromMotion.rot), new float3(angular[i].x, angular[i].y, angular[i].z));
-				mv.LinearVelocity = rawLinear * math.clamp(1f - md.LinearDamping * m_LastTimeStep, 0f, 1f);
-				mv.AngularVelocity = rawAngular * math.clamp(1f - md.AngularDamping * m_LastTimeStep, 0f, 1f);
+				if (preDamped)
+				{
+					mv.LinearVelocity = rawLinear;
+					mv.AngularVelocity = rawAngular;
+					pendingDamping[i] = 0;
+				}
+				else
+				{
+					mv.LinearVelocity = rawLinear * math.clamp(1f - md.LinearDamping * m_LastTimeStep, 0f, 1f);
+					mv.AngularVelocity = rawAngular * math.clamp(1f - md.AngularDamping * m_LastTimeStep, 0f, 1f);
+					// Flush the post-integration damping before the next native step, without
+					// confusing that correction with externally applied small impulses.
+					pendingDamping[i] = (byte)(math.any(mv.LinearVelocity != rawLinear) || math.any(mv.AngularVelocity != rawAngular) ? 1 : 0);
+				}
 				motionVelocities[i] = mv;
-				// Flush the post-integration damping before the next native step, without
-				// confusing that correction with externally applied small impulses.
-				pendingDamping[i] = (byte)(math.any(mv.LinearVelocity != rawLinear) || math.any(mv.AngularVelocity != rawAngular) ? 1 : 0);
 
 				// 记住 box3d 的权威值，供下一帧 NeedsUpload 判断 ECS 是否被外部改写。
 				if (track)
@@ -1291,6 +1644,57 @@ namespace Bpsim.Physics.Anvil
 		/// 射线里出现多次 —— 这里每个 body 只保留最近的命中，与 Unity.Physics 的
 		/// 「一个根碰撞体一个 key」一致。
 		/// </remarks>
+		/// <summary>
+		/// Thread-safe direct raycast into Box3D's read-only broadphase for parallel wheel/sensor queries.
+		/// Caller provides a stack or per-thread scratch buffer; returns closest valid non-self hit.
+		/// </summary>
+		public bool CastTreadRayThreadSafe(Entity selfRoot, float3 origin, float3 translation, uint collidesWith,
+			bool megaActive, Entity megaBody, in BufferLookup<LinkedEntityGroup> groupLookup, out RaycastHit bestHit)
+		{
+			bestHit = default;
+			if (!m_Created) return false;
+			const int maxHits = 64;
+			b3AnvilRayHit* hits = stackalloc b3AnvilRayHit[maxHits];
+			int count = AnvilNative.anvil_CastRayAll(m_WorldId, ToVec3(origin), ToVec3(translation),
+				uint.MaxValue, collidesWith, hits, maxHits);
+			if (count <= 0) return false;
+			bool found = false;
+			float bestFraction = float.MaxValue;
+			for (int i = 0; i < count; i++)
+			{
+				b3AnvilRayHit h = hits[i];
+				if (h.fraction <= 0f || h.fraction >= bestFraction || math.abs(h.normal.z) > 0.9f) continue;
+				int bodyIdx = BodyIndexFromNativeIndex(h.bodyIndex);
+				if (bodyIdx < 0) continue;
+				Entity ent = bodyIdx < m_MotionCount ? m_MotionEntities[bodyIdx]
+					: (bodyIdx - m_MotionCount < m_StaticCount ? m_StaticEntities[bodyIdx - m_MotionCount] : Entity.Null);
+				if (ent == Entity.Null || ent == selfRoot) continue;
+				if (megaActive && ent == megaBody) continue;
+				if (groupLookup.HasBuffer(selfRoot))
+				{
+					DynamicBuffer<LinkedEntityGroup> group = groupLookup[selfRoot];
+					bool isSelf = false;
+					for (int k = 1; k < group.Length; k++)
+					{
+						if (group[k].Value == ent) { isSelf = true; break; }
+					}
+					if (isSelf) continue;
+				}
+				bestFraction = h.fraction;
+				bestHit = new RaycastHit
+				{
+					Fraction = h.fraction,
+					RigidBodyIndex = bodyIdx,
+					ColliderKey = ColliderKey.Empty,
+					Entity = ent,
+					Position = new float3(h.point.x, h.point.y, h.point.z),
+					SurfaceNormal = new float3(h.normal.x, h.normal.y, h.normal.z)
+				};
+				found = true;
+			}
+			return found;
+		}
+
 		public int CastRayAll(NativeList<RaycastHit> output, float3 origin, float3 translation, uint collidesWith = uint.MaxValue, uint belongsTo = uint.MaxValue)
 		{
 			output.Clear();
@@ -1405,11 +1809,15 @@ namespace Bpsim.Physics.Anvil
 			return SyncJointsToNative(ref world, timeStep, entityManager: null);
 		}
 
-		public int SyncJointsToNative(ref PhysicsWorld world, float timeStep, EntityManager? entityManager)
+		public int SyncJointsToNative(ref PhysicsWorld world, float timeStep, EntityManager? entityManager, bool ecsJointsUnchanged = false)
 		{
 			if (!m_Created) Create();
 
 			int numJoints = world.NumJoints;
+			if (ecsJointsUnchanged && !m_JointBodiesChanged && numJoints == m_JointCount)
+			{
+				return numJoints;
+			}
 			EnsureJointCapacity(math.max(1, numJoints));
 
 			Joint* joints = (Joint*)world.Joints.GetUnsafePtr();
@@ -1509,6 +1917,9 @@ namespace Bpsim.Physics.Anvil
 
 		static JointType ResolveJointType(in Joint joint, EntityManager? entityManager)
 		{
+			// Infer directly from unmanaged joint constraints first to avoid 76k+ EntityManager calls on startup.
+			JointType inferred = InferJointType(joint.Constraints.GetConstraints());
+			if (inferred != JointType.Custom) return inferred;
 			if (entityManager.HasValue)
 			{
 				EntityManager manager = entityManager.Value;
@@ -1518,7 +1929,7 @@ namespace Bpsim.Physics.Anvil
 					if (type != JointType.Custom) return type;
 				}
 			}
-			return InferJointType(joint.Constraints.GetConstraints());
+			return inferred;
 		}
 
 		static JointType InferJointType(FixedList512Bytes<Constraint> atoms)
@@ -1526,6 +1937,8 @@ namespace Bpsim.Physics.Anvil
 			if (atoms.Length == 1)
 			{
 				Constraint atom = atoms[0];
+				if (IsAtom(atom, ConstraintType.Linear, new bool3(true), true))
+					return JointType.BallAndSocket;
 				if (IsAtom(atom, ConstraintType.Linear, new bool3(true), false)
 					&& atom.Min >= 0f && atom.Max > 0f)
 					return JointType.LimitedDistance;
@@ -1799,6 +2212,59 @@ namespace Bpsim.Physics.Anvil
 			return staticBodies[staticIndex];
 		}
 
+		[BurstCompile]
+		struct CollectJointEventsJob : IJobParallelFor
+		{
+			[NativeDisableUnsafePtrRestriction] public b3JointId* JointIds;
+			[NativeDisableUnsafePtrRestriction] public JointSettings* Settings;
+			[NativeDisableUnsafePtrRestriction] public float3* LinearImpulses;
+			[NativeDisableUnsafePtrRestriction] public float3* AngularImpulses;
+			[NativeDisableUnsafePtrRestriction] public b3WorldTransform* LastTransforms;
+			[NativeDisableUnsafePtrRestriction] public RigidTransform* StaticTransforms;
+			[NativeDisableUnsafePtrRestriction] public int* NativeBodyTable;
+			public int TableLen;
+			public int MotionCount;
+			public int StaticCount;
+			public NativeList<Entity>.ParallelWriter Output;
+
+			public void Execute(int i)
+			{
+				if (JointIds[i].IsNull) return;
+				ref JointSettings settings = ref Settings[i];
+				bool exceeded = settings.NeedsLinearEvents && math.any(math.abs(LinearImpulses[i]) > settings.LinearImpulseThreshold);
+				if (!exceeded && settings.NeedsAngularEvents)
+				{
+					float3 angularImpulse = AngularImpulses[i];
+					float minThreshold = math.cmin(settings.AngularImpulseThreshold);
+					float lenSq = math.lengthsq(angularImpulse);
+					if (minThreshold <= 0f || lenSq > minThreshold * minThreshold)
+					{
+						if (lenSq > 0f)
+						{
+							quaternion bodyRotation = quaternion.identity;
+							int nativeIdx = settings.BodyB.index1;
+							int index = (uint)nativeIdx < (uint)TableLen ? NativeBodyTable[nativeIdx] : -1;
+							if (index >= 0)
+							{
+								if (index < MotionCount && LastTransforms != null)
+								{
+									b3Quat q = LastTransforms[index].q;
+									bodyRotation = new quaternion(q.x, q.y, q.z, q.w);
+								}
+								else if (StaticTransforms != null && index - MotionCount < StaticCount)
+								{
+									bodyRotation = StaticTransforms[index - MotionCount].rot;
+								}
+							}
+							angularImpulse = math.rotate(math.inverse(math.mul(bodyRotation, settings.FrameB.rot)), angularImpulse);
+						}
+						exceeded = math.any(math.abs(angularImpulse) > settings.AngularImpulseThreshold);
+					}
+				}
+				if (exceeded) Output.AddNoResize(settings.Entity);
+			}
+		}
+
 		/// <summary>
 		/// Evaluate accumulated full-frame impulses using the authored per-axis event thresholds.
 		/// 返回写入 output 的条数。
@@ -1811,31 +2277,67 @@ namespace Bpsim.Physics.Anvil
 			JointSettings* jointSettings = (JointSettings*)m_JointSettings.GetUnsafePtr();
 			float3* linearImpulses = (float3*)m_JointLinearImpulse.GetUnsafePtr();
 			float3* angularImpulses = (float3*)m_JointAngularImpulse.GetUnsafePtr();
+			b3WorldTransform* lastTransforms = m_LastTransforms.IsCreated ? (b3WorldTransform*)m_LastTransforms.GetUnsafePtr() : null;
+			RigidTransform* staticTransforms = m_StaticTransforms.IsCreated ? (RigidTransform*)m_StaticTransforms.GetUnsafePtr() : null;
+			int[] nativeBodyTable = m_NativeBodyIndexTable;
+			int tableLen = nativeBodyTable.Length;
+			if (m_JointCount >= 1024)
+			{
+				if (output.Capacity < m_JointCount) output.Capacity = m_JointCount;
+				fixed (int* tablePtr = nativeBodyTable)
+				{
+					var job = new CollectJointEventsJob
+					{
+						JointIds = jointIds,
+						Settings = jointSettings,
+						LinearImpulses = linearImpulses,
+						AngularImpulses = angularImpulses,
+						LastTransforms = lastTransforms,
+						StaticTransforms = staticTransforms,
+						NativeBodyTable = tablePtr,
+						TableLen = tableLen,
+						MotionCount = m_MotionCount,
+						StaticCount = m_StaticCount,
+						Output = output.AsParallelWriter()
+					};
+					job.Schedule(m_JointCount, 1024).Complete();
+				}
+				return output.Length;
+			}
 			for (int i = 0; i < m_JointCount; i++)
 			{
 				if (jointIds[i].IsNull) continue;
 				ref JointSettings settings = ref jointSettings[i];
-					bool exceeded = settings.NeedsLinearEvents && math.any(math.abs(linearImpulses[i]) > settings.LinearImpulseThreshold);
+				bool exceeded = settings.NeedsLinearEvents && math.any(math.abs(linearImpulses[i]) > settings.LinearImpulseThreshold);
 				if (!exceeded && settings.NeedsAngularEvents)
 				{
 					float3 angularImpulse = angularImpulses[i];
-					// A zero vector is unchanged by a valid joint frame; do not look up and
-					// rotate every resting/torque-free joint. Negative/zero thresholds still compare.
-					if (math.any(angularImpulse != float3.zero))
+					// Orthogonal rotation preserves L2 norm: if |v|_2 <= min(threshold), |R*v|_inf <= |v|_2 <= threshold on all 3 axes.
+					float minThreshold = math.cmin(settings.AngularImpulseThreshold);
+					float lenSq = math.lengthsq(angularImpulse);
+					if (minThreshold <= 0f || lenSq > minThreshold * minThreshold)
 					{
-						quaternion bodyRotation = quaternion.identity;
-						if (m_NativeBodyIndices.TryGetValue(settings.BodyB.index1, out int index))
+						if (lenSq > 0f)
 						{
-							if (index < m_MotionCount)
+							quaternion bodyRotation = quaternion.identity;
+							int nativeIdx = settings.BodyB.index1;
+							int index = (uint)nativeIdx < (uint)tableLen ? nativeBodyTable[nativeIdx] : -1;
+							if (index >= 0)
 							{
-								b3Quat q = m_LastTransforms[index].q;
-								bodyRotation = new quaternion(q.x, q.y, q.z, q.w);
+								if (index < m_MotionCount && lastTransforms != null)
+								{
+									b3Quat q = lastTransforms[index].q;
+									bodyRotation = new quaternion(q.x, q.y, q.z, q.w);
+								}
+								else if (staticTransforms != null && index - m_MotionCount < m_StaticCount)
+								{
+									bodyRotation = staticTransforms[index - m_MotionCount].rot;
+								}
 							}
-							else bodyRotation = m_StaticTransforms[index - m_MotionCount].rot;
+							angularImpulse = math.rotate(math.inverse(math.mul(bodyRotation, settings.FrameB.rot)), angularImpulse);
 						}
-						angularImpulse = math.rotate(math.inverse(math.mul(bodyRotation, settings.FrameB.rot)), angularImpulse);
+						exceeded = math.any(math.abs(angularImpulse) > settings.AngularImpulseThreshold);
 					}
-					exceeded = math.any(math.abs(angularImpulse) > settings.AngularImpulseThreshold);
 				}
 				if (exceeded) output.Add(settings.Entity);
 			}
@@ -1900,7 +2402,7 @@ namespace Bpsim.Physics.Anvil
 		/// </summary>
 		public int BodyIndexFromNativeIndex(int nativeIndex)
 		{
-			return m_NativeBodyIndices.TryGetValue(nativeIndex, out int index) ? index : -1;
+			return (uint)nativeIndex < (uint)m_NativeBodyIndexTable.Length ? m_NativeBodyIndexTable[nativeIndex] : -1;
 		}
 
 				public int CollectContacts(NativeList<AnvilContactPair> output, int capacity)

@@ -1,5 +1,7 @@
 using Bpsim.Parts.Gameplay;
 using Bpsim.Physics;
+using Unity.Burst;
+using Unity.Burst.Intrinsics;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -52,16 +54,39 @@ namespace Bpsim.Parts.Simulation
 	[UpdateInGroup(typeof(BeforePhysicsSystemGroup))]
 	internal partial class TNTVelocitySystem : SystemBase
 	{
+		[BurstCompile]
+		private struct FillVelocitiesJob : IJobChunk
+		{
+			[ReadOnly] public EntityTypeHandle EntityType;
+			[ReadOnly] public ComponentTypeHandle<PhysicsVelocity> VelocityType;
+			public NativeParallelHashMap<Entity, float3>.ParallelWriter Velocities;
+
+			public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+			{
+				NativeArray<Entity> entities = chunk.GetNativeArray(EntityType);
+				NativeArray<PhysicsVelocity> velocities = chunk.GetNativeArray(ref VelocityType);
+				int count = chunk.Count;
+				for (int i = 0; i < count; i++)
+				{
+					Velocities.TryAdd(entities[i], velocities[i].Linear);
+				}
+			}
+		}
+
 		internal NativeParallelHashMap<Entity, float3> Velocities;
 		internal NativeParallelHashSet<Entity> Charges;
 		internal NativeList<Entity> MegaChildren;
 		internal Entity MegaBody;
 		internal int MegaKeyBits;
+		private EntityQuery m_chargesQuery;
+		private EntityQuery m_velocityQuery;
 		protected override void OnCreate()
 		{
 			Velocities = new NativeParallelHashMap<Entity, float3>(256, Allocator.Persistent);
 			Charges = new NativeParallelHashSet<Entity>(32, Allocator.Persistent);
 			MegaChildren = new NativeList<Entity>(Allocator.Persistent);
+			m_chargesQuery = GetEntityQuery(ComponentType.ReadOnly<TNTCollisionTag>());
+			m_velocityQuery = GetEntityQuery(ComponentType.ReadOnly<PhysicsVelocity>());
 		}
 		protected override void OnUpdate()
 		{
@@ -69,9 +94,8 @@ namespace Bpsim.Parts.Simulation
 			Velocities.Clear(); Charges.Clear();
 			MegaChildren.Clear(); MegaBody = Entity.Null; MegaKeyBits = 0;
 			if (PartManager.Instance == null || !PartManager.Instance.IsSimulating || TNTCollisionSetup.ActiveCount == 0) return;
-			EntityManager.CompleteAllTrackedJobs();
-			using (var query = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<TNTCollisionTag>()))
-			using (var entities = query.ToEntityArray(Allocator.Temp))
+			if (m_chargesQuery.IsEmptyIgnoreFilter) return;
+			using (var entities = m_chargesQuery.ToEntityArray(Allocator.Temp))
 			{
 				if (Charges.Capacity < entities.Length) Charges.Capacity = math.max(32, entities.Length);
 				for (int i = 0; i < entities.Length; i++) Charges.Add(entities[i]);
@@ -84,12 +108,17 @@ namespace Bpsim.Parts.Simulation
 				MegaKeyBits = MegaStructure.ChildKeyBits;
 				MegaChildren.AddRange(MegaStructure.Children.AsArray());
 			}
-			using (var query = EntityManager.CreateEntityQuery(ComponentType.ReadOnly<PhysicsVelocity>()))
-			using (var entities = query.ToEntityArray(Allocator.Temp))
-			using (var velocities = query.ToComponentDataArray<PhysicsVelocity>(Allocator.Temp))
+			int velCount = m_velocityQuery.CalculateEntityCount();
+			if (velCount > 0)
 			{
-				if (Velocities.Capacity < entities.Length) Velocities.Capacity = math.max(256, entities.Length);
-				for (int i = 0; i < entities.Length; i++) Velocities.TryAdd(entities[i], velocities[i].Linear);
+				if (Velocities.Capacity < velCount) Velocities.Capacity = math.max(256, velCount);
+				var fillJob = new FillVelocitiesJob
+				{
+					EntityType = GetEntityTypeHandle(),
+					VelocityType = GetComponentTypeHandle<PhysicsVelocity>(isReadOnly: true),
+					Velocities = Velocities.AsParallelWriter()
+				};
+				Dependency = fillJob.ScheduleParallel(m_velocityQuery, Dependency);
 			}
 		}
 		protected override void OnDestroy() { Velocities.Dispose(); Charges.Dispose(); MegaChildren.Dispose(); }

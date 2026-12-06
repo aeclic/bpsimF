@@ -1,7 +1,9 @@
 using Bpsim.Physics;
 using Bpsim.Physics.Anvil;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
+using Unity.Jobs;
 using Unity.Mathematics;
 using Unity.Physics;
 using Unity.Physics.Extensions;
@@ -54,6 +56,7 @@ namespace Bpsim.Parts.Simulation
 			public int ContactCount;
 		}
 
+		[BurstCompile]
 		private struct CollectContactsJob : ICollisionEventsJob
 		{
 			[ReadOnly] public ComponentLookup<Wheel> Wheels;
@@ -81,11 +84,117 @@ namespace Bpsim.Parts.Simulation
 			}
 		}
 
+		private struct WheelRayRequest
+		{
+			public Entity Entity;
+			public float3 TreadCenter;
+			public float3 PreviousDir;
+			public float Distance;
+			public quaternion WorldRotation;
+			public byte Reversing;
+		}
+
+		private struct WheelRayResult
+		{
+			public byte HasHit;
+			public RaycastHit Hit;
+		}
+
+		private struct TreadRayCollector : ICollector<RaycastHit>
+		{
+			public Entity Root;
+			public Entity MegaBody;
+			public bool MegaActive;
+			[ReadOnly] public BufferLookup<LinkedEntityGroup> GroupLookup;
+			public bool EarlyOutOnFirstHit => false;
+			public float MaxFraction { get; private set; }
+			public int NumHits { get; private set; }
+			public RaycastHit BestHit;
+			public bool HasHit;
+
+			public void Reset()
+			{
+				MaxFraction = 1f;
+				NumHits = 0;
+				HasHit = false;
+				BestHit = default;
+			}
+
+			public bool AddHit(RaycastHit hit)
+			{
+				if (hit.Fraction <= 0f || hit.Fraction >= MaxFraction) return false;
+				if (MegaActive && hit.Entity == MegaBody) return false;
+				if (math.abs(hit.SurfaceNormal.z) > 0.9f) return false;
+				if (hit.Entity == Root) return false;
+				if (GroupLookup.HasBuffer(Root))
+				{
+					DynamicBuffer<LinkedEntityGroup> group = GroupLookup[Root];
+					for (int i = 1; i < group.Length; i++)
+					{
+						if (group[i].Value == hit.Entity) return false;
+					}
+				}
+				MaxFraction = hit.Fraction;
+				BestHit = hit;
+				HasHit = true;
+				NumHits = 1;
+				return true;
+			}
+		}
+
+		[BurstCompile]
+		private struct WheelRaycastJob : IJobParallelFor
+		{
+			[ReadOnly] public CollisionWorld CollisionWorld;
+			[ReadOnly] public BufferLookup<LinkedEntityGroup> GroupLookup;
+			[ReadOnly] public NativeArray<WheelRayRequest> Requests;
+			[WriteOnly] public NativeArray<WheelRayResult> Results;
+			public float3 Down;
+			public CollisionFilter Filter;
+			public Entity MegaBody;
+			public bool MegaActive;
+
+			public void Execute(int index)
+			{
+				WheelRayRequest req = Requests[index];
+				TreadRayCollector collector = new TreadRayCollector
+				{
+					Root = req.Entity,
+					MegaBody = MegaBody,
+					MegaActive = MegaActive,
+					GroupLookup = GroupLookup
+				};
+				collector.Reset();
+				RaycastInput input = new RaycastInput
+				{
+					Start = req.TreadCenter,
+					End = req.TreadCenter + req.PreviousDir * req.Distance,
+					Filter = Filter
+				};
+				bool hit = CollisionWorld.CastRay(input, ref collector) && collector.HasHit;
+				if (!hit && math.dot(req.PreviousDir, Down) < 0.999f)
+				{
+					collector.Reset();
+					input.End = req.TreadCenter + Down * req.Distance;
+					hit = CollisionWorld.CastRay(input, ref collector) && collector.HasHit;
+				}
+				Results[index] = new WheelRayResult
+				{
+					HasHit = hit ? (byte)1 : (byte)0,
+					Hit = collector.BestHit
+				};
+			}
+		}
+
 		private EntityQuery m_wheelQuery;
 
 		private EntityQuery m_gearboxQuery;
 
 		private EntityQuery m_rotorMemberQuery;
+
+		private ComponentLookup<Wheel> m_wheelLookup;
+
+		private ComponentLookup<Gearbox> m_gearboxLookup;
 
 		private ComponentLookup<LocalTransform> m_localTransformLookup;
 
@@ -109,6 +218,8 @@ namespace Bpsim.Parts.Simulation
 
 		private NativeList<RaycastHit> m_rayHits;
 
+		private NativeList<WheelRayRequest> m_rayRequests;
+
 		private NativeList<TrackContact> m_trackContacts;
 		private NativeList<TrackDrive> m_trackDrives;
 		private NativeParallelHashSet<Entity> m_grippingLinks;
@@ -131,6 +242,8 @@ namespace Bpsim.Parts.Simulation
 			builder = new EntityQueryBuilder(Allocator.Temp);
 			builder = builder.WithAll<MotorWheelRotorMember, PhysicsVelocity, LocalToWorld>();
 			m_rotorMemberQuery = builder.Build(ref base.CheckedStateRef);
+			m_wheelLookup = base.CheckedStateRef.GetComponentLookup<Wheel>();
+			m_gearboxLookup = base.CheckedStateRef.GetComponentLookup<Gearbox>(isReadOnly: true);
 			m_localTransformLookup = base.CheckedStateRef.GetComponentLookup<LocalTransform>();
 			m_localToWorldLookup = base.CheckedStateRef.GetComponentLookup<LocalToWorld>(isReadOnly: true);
 			m_pivotLookup = base.CheckedStateRef.GetComponentLookup<WheelPivot>(isReadOnly: true);
@@ -144,6 +257,7 @@ namespace Bpsim.Parts.Simulation
 			builder = builder.WithAll<HingePlateCollisionNetwork, PhysicsVelocity, PhysicsMass, LocalTransform, PhysicsCollider>();
 			m_trackHalfQuery = builder.Build(ref base.CheckedStateRef);
 			m_rayHits = new NativeList<RaycastHit>(8, Allocator.Persistent);
+			m_rayRequests = new NativeList<WheelRayRequest>(64, Allocator.Persistent);
 			m_trackContacts = new NativeList<TrackContact>(8, Allocator.Persistent);
 			m_trackDrives = new NativeList<TrackDrive>(4, Allocator.Persistent);
 			m_grippingLinks = new NativeParallelHashSet<Entity>(16, Allocator.Persistent);
@@ -155,6 +269,10 @@ namespace Bpsim.Parts.Simulation
 			if (m_rayHits.IsCreated)
 			{
 				m_rayHits.Dispose();
+			}
+			if (m_rayRequests.IsCreated)
+			{
+				m_rayRequests.Dispose();
 			}
 			m_contacts.Dispose();
 			m_trackContacts.Dispose();
@@ -180,6 +298,8 @@ namespace Bpsim.Parts.Simulation
 				return;
 			}
 			Reference<PartSimulatorUnmanaged> simulator = manager.PartSimulator.UnmanagedRef;
+			m_wheelLookup.Update(ref base.CheckedStateRef);
+			m_gearboxLookup.Update(ref base.CheckedStateRef);
 			m_localTransformLookup.Update(ref base.CheckedStateRef);
 			m_localToWorldLookup.Update(ref base.CheckedStateRef);
 			m_pivotLookup.Update(ref base.CheckedStateRef);
@@ -197,18 +317,91 @@ namespace Bpsim.Parts.Simulation
 			}
 			using NativeParallelHashSet<int> reversingComponents = CollectReversingComponents();
 			using NativeArray<Entity> wheels = m_wheelQuery.ToEntityArray(Allocator.Temp);
-			using NativeArray<Entity> tracks = MegaStructure.Active ? default : m_trackHalfQuery.ToEntityArray(Allocator.Temp);
+			using NativeArray<Entity> tracks = MegaStructure.Active || m_trackHalfQuery.IsEmptyIgnoreFilter ? default : m_trackHalfQuery.ToEntityArray(Allocator.Temp);
 			m_trackContacts.Clear();
 			m_trackDrives.Clear();
 			m_grippingLinks.Clear();
+			m_rayRequests.Clear();
 			m_sharedTrackContacts = false;
+			var simSettings = UserSettings.Instance.SimulationSettings;
+			float3 gravityDown = math.normalizesafe(new float3(simSettings.GravityX, simSettings.GravityY, 0f), new float3(0f, -1f, 0f));
+			bool useParallelRay = true;
 			for (int i = 0; i < wheels.Length; i++)
 			{
-				Tick(wheels[i], deltaTime, in world, simulator, reversingComponents, tracks, ref contactsCollected);
+				Tick(wheels[i], deltaTime, in world, simulator, reversingComponents, tracks, ref contactsCollected, gravityDown, useParallelRay);
+			}
+			if (m_rayRequests.Length > 0)
+			{
+				using NativeArray<WheelRayResult> results = new NativeArray<WheelRayResult>(m_rayRequests.Length, Allocator.TempJob);
+				if (AnvilStepSystem.Active)
+				{
+					var anvil = AnvilStepSystem.Anvil;
+					if (anvil != null && anvil.IsCreated)
+					{
+						uint collidesWith = MegaStructure.Active ? ~MegaStructure.VehicleCategory : uint.MaxValue;
+						bool megaActive = MegaStructure.Active;
+						Entity megaBody = megaActive ? MegaStructure.Body : Entity.Null;
+						NativeArray<WheelRayRequest> reqArr = m_rayRequests.AsArray();
+						NativeArray<WheelRayResult> resArr = results;
+						BufferLookup<LinkedEntityGroup> grpLookup = m_groupLookup;
+						System.Threading.Tasks.Parallel.For(0, reqArr.Length, (int idx) =>
+						{
+							WheelRayRequest req = reqArr[idx];
+							bool hit = anvil.CastTreadRayThreadSafe(req.Entity, req.TreadCenter, req.PreviousDir * req.Distance,
+								collidesWith, megaActive, megaBody, in grpLookup, out RaycastHit bestHit);
+							if (!hit && math.dot(req.PreviousDir, gravityDown) < 0.999f)
+							{
+								hit = anvil.CastTreadRayThreadSafe(req.Entity, req.TreadCenter, gravityDown * req.Distance,
+									collidesWith, megaActive, megaBody, in grpLookup, out bestHit);
+							}
+							resArr[idx] = new WheelRayResult { HasHit = hit ? (byte)1 : (byte)0, Hit = bestHit };
+						});
+					}
+				}
+				else
+				{
+					var rayJob = new WheelRaycastJob
+					{
+						CollisionWorld = world.CollisionWorld,
+						GroupLookup = m_groupLookup,
+						Requests = m_rayRequests.AsArray(),
+						Results = results,
+						Down = gravityDown,
+						Filter = MegaStructure.Active ? new CollisionFilter
+						{
+							BelongsTo = uint.MaxValue,
+							CollidesWith = ~MegaStructure.VehicleCategory
+						} : CollisionFilter.Default,
+						MegaBody = MegaStructure.Active ? MegaStructure.Body : Entity.Null,
+						MegaActive = MegaStructure.Active
+					};
+					rayJob.Schedule(m_rayRequests.Length, 8).Complete();
+				}
+				for (int i = 0; i < m_rayRequests.Length; i++)
+				{
+					WheelRayRequest req = m_rayRequests[i];
+					Wheel wheel = m_wheelLookup[req.Entity];
+					WheelRayResult res = results[i];
+					if (res.HasHit != 0)
+					{
+						RecordContact(ref wheel, req.TreadCenter, res.Hit.Position, res.Hit.SurfaceNormal);
+						var contact = new TreadContact { Other = res.Hit.Entity, Point = res.Hit.Position, Normal = res.Hit.SurfaceNormal };
+						ApplyContactForce(req.Entity, ref wheel, deltaTime, contact, req.TreadCenter);
+					}
+					else
+					{
+						bool reversing = req.Reversing != 0;
+						wheel.SpinSpeed = wheel.IsPowered && wheel.Enabled
+							? (reversing ? -wheel.MaximumSpeed : wheel.MaximumSpeed)
+							: wheel.SpinSpeed * AirborneSpinDecay;
+					}
+					UpdateVisual(ref wheel, req.WorldRotation, deltaTime);
+					m_wheelLookup[req.Entity] = wheel;
+				}
 			}
 			if (m_sharedTrackContacts) SolveSharedTrackGrip();
 			UpdateTrackVisuals(deltaTime);
-			DriveRotorMembers();
+			if (!m_rotorMemberQuery.IsEmptyIgnoreFilter) DriveRotorMembers();
 		}
 
 		private void CollectContacts(PhysicsWorld world)
@@ -268,11 +461,12 @@ namespace Bpsim.Parts.Simulation
 		private NativeParallelHashSet<int> CollectReversingComponents()
 		{
 			NativeParallelHashSet<int> result = new NativeParallelHashSet<int>(8, Allocator.Temp);
+			if (m_gearboxQuery.IsEmptyIgnoreFilter) return result;
 			using NativeArray<Entity> gearboxes = m_gearboxQuery.ToEntityArray(Allocator.Temp);
 			for (int i = 0; i < gearboxes.Length; i++)
 			{
 				Entity entity = gearboxes[i];
-				if (!EntityManager.GetComponentData<Gearbox>(entity).Activated || !m_connectedLookup.HasComponent(entity))
+				if (!m_gearboxLookup[entity].Activated || !m_connectedLookup.HasComponent(entity))
 				{
 					continue;
 				}
@@ -286,9 +480,10 @@ namespace Bpsim.Parts.Simulation
 		}
 
 		private void Tick(Entity entity, float deltaTime, in PhysicsWorld physicsWorld, Reference<PartSimulatorUnmanaged> simulator,
-			NativeParallelHashSet<int> reversingComponents, NativeArray<Entity> tracks, ref bool contactsCollected)
+			NativeParallelHashSet<int> reversingComponents, NativeArray<Entity> tracks, ref bool contactsCollected,
+			float3 gravityDown, bool useParallelRay)
 		{
-			Wheel wheel = EntityManager.GetComponentData<Wheel>(entity);
+			Wheel wheel = m_wheelLookup[entity];
 			if (!wheel.Bound)
 			{
 				Bind(ref wheel, entity);
@@ -305,7 +500,7 @@ namespace Bpsim.Parts.Simulation
 			wheel.MaximumSpeed = SpeedPerPower * wheel.PowerFactor;
 			if (!m_localToWorldLookup.TryGetComponent(entity, out LocalToWorld world))
 			{
-				EntityManager.SetComponentData(entity, wheel);
+				m_wheelLookup[entity] = wheel;
 				return;
 			}
 			float3 treadCenter = world.Position + math.rotate(world.Rotation, wheel.TreadCenter);
@@ -314,9 +509,9 @@ namespace Bpsim.Parts.Simulation
 			wheel.Grounded = false;
 			if (!MegaStructure.Active)
 			{
-				if (wheel.Kind == WheelKind.OffRoad && DriveTrack(entity, ref wheel, deltaTime, tracks))
+				if (wheel.Kind == WheelKind.OffRoad && tracks.IsCreated && tracks.Length > 0 && DriveTrack(entity, ref wheel, deltaTime, tracks))
 				{
-					EntityManager.SetComponentData(entity, wheel);
+					m_wheelLookup[entity] = wheel;
 					return;
 				}
 				wheel.TrackTreadSpeed *= AirborneSpinDecay;
@@ -331,6 +526,20 @@ namespace Bpsim.Parts.Simulation
 			}
 			if (!wheel.HasContact && (MegaStructure.Active || wheel.IsPowered))
 			{
+				if (useParallelRay)
+				{
+					m_wheelLookup[entity] = wheel;
+					m_rayRequests.Add(new WheelRayRequest
+					{
+						Entity = entity,
+						TreadCenter = treadCenter,
+						PreviousDir = math.normalizesafe(wheel.LastContactDirection, gravityDown),
+						Distance = wheel.Radius + 0.1f,
+						WorldRotation = world.Rotation,
+						Reversing = reversing ? (byte)1 : (byte)0
+					});
+					return;
+				}
 				RaycastGround(entity, ref wheel, treadCenter, physicsWorld.CollisionWorld, out RaycastHit hit);
 				if (wheel.HasContact)
 				{
@@ -345,7 +554,7 @@ namespace Bpsim.Parts.Simulation
 					: wheel.SpinSpeed * AirborneSpinDecay;
 			}
 			UpdateVisual(ref wheel, world.Rotation, deltaTime);
-			EntityManager.SetComponentData(entity, wheel);
+			m_wheelLookup[entity] = wheel;
 		}
 
 		/// <summary>
@@ -482,6 +691,9 @@ namespace Bpsim.Parts.Simulation
 
 				// Use each variant's baked plate geometry, including ordinary plates in older loops.
 				LocalTransform pose = m_localTransformLookup[link];
+				float broadReach = radius + TrackContactTolerance + 2.5f;
+				if (math.distancesq(center.xy, pose.Position.xy) > broadReach * broadReach)
+					continue;
 				PhysicsCollider collider = m_colliderLookup[link];
 				var input = new PointDistanceInput
 				{

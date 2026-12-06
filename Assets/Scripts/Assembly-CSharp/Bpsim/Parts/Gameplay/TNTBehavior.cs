@@ -1,7 +1,10 @@
 using System.Collections;
 using System.Collections.Generic;
 using Bpsim.Parts.Simulation;
+using Unity.Burst;
+using Unity.Collections;
 using Unity.Entities;
+using Unity.Jobs;
 using Unity.Mathematics;
 using Unity.Physics;
 using Unity.Transforms;
@@ -214,6 +217,66 @@ namespace Bpsim.Parts.Gameplay
 			DrawWave();
 		}
 
+		private struct WaveHit
+		{
+			public Entity Target;
+			public float3 Impulse;
+		}
+
+		[BurstCompile]
+		private struct ScanWaveJob : IJobParallelFor
+		{
+			[ReadOnly] public NativeArray<Entity> Parts;
+			[ReadOnly] public ComponentLookup<LocalTransform> TransformLookup;
+			[ReadOnly] public ComponentLookup<HingePlate> PlateLookup;
+			public Entity Self;
+			public float2 Center;
+			public float2 OldCenter;
+			public float Radius;
+			public float RadiusSpeed;
+			public float OldRadius;
+			public float OldSpeed;
+			public float InnerOld;
+			public float InnerNew;
+			public NativeList<WaveHit>.ParallelWriter Hits;
+
+			private void Check(Entity target, float2 pos)
+			{
+				float2 delta = pos - Center;
+				float afterSq = math.lengthsq(delta);
+				if (afterSq < 0.25f) return;
+				float2 oldDelta = pos - OldCenter;
+				float beforeSq = math.lengthsq(oldDelta);
+				if (beforeSq < 0.25f) return;
+				if (afterSq >= Radius * Radius && beforeSq >= OldRadius * OldRadius) return;
+				if (InnerNew > 0f && InnerOld > 0f && afterSq <= InnerNew * InnerNew && beforeSq <= InnerOld * InnerOld) return;
+				float after = math.sqrt(afterSq);
+				float before = math.sqrt(beforeSq);
+				float amplitude = math.abs(WaveIntegral((Radius - after) / RadiusSpeed) - WaveIntegral((OldRadius - before) / OldSpeed));
+				if (amplitude <= 0f) return;
+				Hits.AddNoResize(new WaveHit
+				{
+					Target = target,
+					Impulse = new float3((delta / after) * (amplitude / math.max(afterSq, 16f)), 0f)
+				});
+			}
+
+			public void Execute(int i)
+			{
+				Entity target = Parts[i];
+				if (target == Self) return;
+				if (PlateLookup.TryGetComponent(target, out HingePlate plate))
+				{
+					if (TransformLookup.TryGetComponent(plate.Left, out var ltL)) Check(plate.Left, ltL.Position.xy);
+					if (TransformLookup.TryGetComponent(plate.Right, out var ltR)) Check(plate.Right, ltR.Position.xy);
+				}
+				else if (TransformLookup.TryGetComponent(target, out var lt))
+				{
+					Check(target, lt.Position.xy);
+				}
+			}
+		}
+
 		private static float WaveIntegral(float time) => time <= 0f ? 0f : time >= 0.02f ? 80000f * 0.02f / math.E : 80000f * time * math.exp(-time / 0.02f);
 		private void TickWave(float dt)
 		{
@@ -224,18 +287,54 @@ namespace Bpsim.Parts.Gameplay
 			m_center += m_centerVelocity * dt;
 			m_radiusSpeed *= math.max(1f - 0.2f * dt, 0f);
 			m_radius += m_radiusSpeed * dt;
-			ref PartSimulatorUnmanaged simulator = ref PartGameplayUtil.Simulator;
-			for (int i = 0; i < simulator.Parts.Length; i++)
+			var partSys = PartManager.Instance?.System;
+			if (partSys != null)
 			{
-				Entity target = simulator.Parts[i];
-				if (target == Part || !PartGameplayUtil.Alive(target)) continue;
-				if (Em.HasComponent<HingePlate>(target))
+				ref PartSimulatorUnmanaged simulator = ref PartGameplayUtil.Simulator;
+				int count = simulator.Parts.Length;
+				if (count > 0)
 				{
-					HingePlate plate = Em.GetComponentData<HingePlate>(target);
-					ApplyWave(plate.Left, Em.GetComponentData<LocalTransform>(plate.Left).Position.xy, oldCenter.xy, oldRadius, oldSpeed);
-					ApplyWave(plate.Right, Em.GetComponentData<LocalTransform>(plate.Right).Position.xy, oldCenter.xy, oldRadius, oldSpeed);
+					using var hits = new NativeList<WaveHit>(math.max(64, count * 2), Allocator.TempJob);
+					var job = new ScanWaveJob
+					{
+						Parts = simulator.Parts.AsArray(),
+						TransformLookup = partSys.GetComponentLookup<LocalTransform>(isReadOnly: true),
+						PlateLookup = partSys.GetComponentLookup<HingePlate>(isReadOnly: true),
+						Self = Part,
+						Center = m_center.xy,
+						OldCenter = oldCenter.xy,
+						Radius = m_radius,
+						RadiusSpeed = m_radiusSpeed,
+						OldRadius = oldRadius,
+						OldSpeed = oldSpeed,
+						InnerOld = oldRadius - 0.02f * oldSpeed,
+						InnerNew = m_radius - 0.02f * m_radiusSpeed,
+						Hits = hits.AsParallelWriter()
+					};
+					job.Schedule(count, 256).Complete();
+					if (hits.Length > 0)
+					{
+						if (MegaStructure.Active)
+						{
+							for (int h = 0; h < hits.Length; h++) TNTImpulse.Apply(hits[h].Target, hits[h].Impulse);
+						}
+						else
+						{
+							var massLookup = partSys.GetComponentLookup<PhysicsMass>(isReadOnly: true);
+							var velLookup = partSys.GetComponentLookup<PhysicsVelocity>(isReadOnly: false);
+							for (int h = 0; h < hits.Length; h++)
+							{
+								Entity t = hits[h].Target;
+								if (massLookup.TryGetComponent(t, out PhysicsMass mass) && mass.InverseMass > 0f
+									&& velLookup.TryGetComponent(t, out PhysicsVelocity vel))
+								{
+									vel.Linear += hits[h].Impulse * mass.InverseMass;
+									velLookup[t] = vel;
+								}
+							}
+						}
+					}
 				}
-				else ApplyWave(target, PartGameplayUtil.Position(target).xy, oldCenter.xy, oldRadius, oldSpeed);
 			}
 			DrawWave();
 			if (m_age >= 2f)
@@ -243,15 +342,6 @@ namespace Bpsim.Parts.Gameplay
 				PartGameplayUtil.DestroyLine(m_ring); m_ring = null;
 				if (m_destroyCorpse) Manager.Retire(Part);
 			}
-		}
-
-		private void ApplyWave(Entity target, float2 position, float2 oldCenter, float oldRadius, float oldSpeed)
-		{
-			float2 delta = position - m_center.xy;
-			float before = math.distance(position, oldCenter), after = math.length(delta);
-			if (before < 0.5f || after < 0.5f) return;
-			float amplitude = math.abs(WaveIntegral((m_radius - after) / m_radiusSpeed) - WaveIntegral((oldRadius - before) / oldSpeed));
-			TNTImpulse.Apply(target, new float3(math.normalizesafe(delta) * (amplitude / math.max(after * after, 16f)), 0f));
 		}
 
 		private void DrawWave()

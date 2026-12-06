@@ -11,6 +11,7 @@ namespace Bpsim.Parts.Gameplay
 		private readonly HashSet<Entity> m_autoFrames = new HashSet<Entity>();
 		private readonly Dictionary<Entity, CollisionFilter> m_autoFilters = new Dictionary<Entity, CollisionFilter>();
 		private readonly List<(Source, VoidLightBehavior)> m_controlLights = new List<(Source, VoidLightBehavior)>();
+		private readonly List<(Source, VoidLightBehavior, float2)> m_detectedControlLights = new List<(Source, VoidLightBehavior, float2)>();
 		private readonly HashSet<Entity> m_hiddenControlFrames = new HashSet<Entity>();
 		private readonly List<Entity> m_removedControlFrames = new List<Entity>();
 
@@ -24,50 +25,65 @@ namespace Bpsim.Parts.Gameplay
 			if (refreshBodies)
 			{
 				bool needsBodies = false;
-				foreach (var pair in m_controlLights)
-					if (pair.Item2.Enabled && pair.Item1.EnclosedInto != Entity.Null) { needsBodies = true; break; }
+				for (int i = 0; i < m_controlLights.Count; i++)
+					if (m_controlLights[i].Item2.Enabled && m_controlLights[i].Item1.EnclosedInto != Entity.Null) { needsBodies = true; break; }
 				if (needsBodies) CaptureBodies();
 			}
-			foreach (var pair in m_controlLights)
+			m_detectedControlLights.Clear();
+			EntityManager em = Em;
+			for (int i = 0; i < m_controlLights.Count; i++)
 			{
-				Source source = pair.Item1;
-				VoidLightBehavior behavior = pair.Item2;
+				Source source = m_controlLights[i].Item1;
+				VoidLightBehavior behavior = m_controlLights[i].Item2;
 				if (!behavior.Enabled || source.EnclosedInto == Entity.Null)
 				{ behavior.SetDetected(false, true, dt); continue; }
 				bool detected = behavior.Full, collided = false;
-				float2 origin = Em.GetComponentData<LocalTransform>(source.Part).Position.xy;
+				float2 origin = em.GetComponentData<LocalTransform>(source.Part).Position.xy;
 				float2 down = -source.Direction;
 				foreach (Body body in m_bodies.Values)
 				{
-					if (!Em.Exists(body.Entity)) continue;
-					float2 delta = Em.GetComponentData<LocalTransform>(body.Entity).Position.xy - origin;
+					if (!em.Exists(body.Entity)) continue;
+					float2 delta = em.GetComponentData<LocalTransform>(body.Entity).Position.xy - origin;
 					float x = math.dot(down, delta), y = down.y * delta.x - down.x * delta.y;
 					bool inDetect = !behavior.Full && x >= -2 && x < 6.5f && y >= -2.5f && y < 2.5f;
 					bool inCollision = x >= -2.5f && x < 2.5f && y >= -2.5f && y < 2.5f;
+					if (!inDetect && !inCollision) continue;
 					int component = PartGameplayUtil.ConnectedComponent(body.Entity);
-					bool isPart = Em.HasComponent<PartTypeValue>(body.Entity);
+					bool isPart = em.HasComponent<PartTypeValue>(body.Entity);
 					detected |= inDetect && (!isPart || component != source.Component);
 					collided |= inCollision && isPart && component != source.Component;
 					if (detected && collided) break;
 				}
 				behavior.SetDetected(detected, false, dt);
 				behavior.SetCollided(collided);
+				if (behavior.Enabled && behavior.Detected)
+					m_detectedControlLights.Add((source, behavior, origin));
 			}
+			// Fast exit: when no AutoControlLight is enabled & detecting and no frames are currently hidden,
+			// skip the O(Parts * ControlLights) frame scan completely.
+			if (m_detectedControlLights.Count == 0 && m_autoFrames.Count == 0) return;
 			m_hiddenControlFrames.Clear();
-			foreach (Entity part in PartGameplayUtil.Simulator.Parts)
+			if (m_detectedControlLights.Count > 0)
 			{
-				if (!Em.Exists(part)) continue;
-				PartType type = PartVariants.Resolve(PartGameplayUtil.TypeInfo(part)).PartType;
-				if (type != PartType.WoodenFrame && type != PartType.MetalFrame) continue;
-				float2 position = Em.GetComponentData<LocalTransform>(part).Position.xy;
-				foreach (var pair in m_controlLights)
+				var parts = PartGameplayUtil.Simulator.Parts;
+				for (int p = 0; p < parts.Length; p++)
 				{
-					Source source = pair.Item1;
-					if (!pair.Item2.Enabled || !pair.Item2.Detected || source.Component != PartGameplayUtil.ConnectedComponent(part)) continue;
-					float2 delta = position - Em.GetComponentData<LocalTransform>(source.Part).Position.xy;
-					float2 down = -source.Direction;
-					float x = math.dot(down, delta), y = down.y * delta.x - down.x * delta.y;
-					if (x >= -2.5f && x < 2.5f && y >= -2.5f && y < 2.5f) { m_hiddenControlFrames.Add(part); break; }
+					Entity part = parts[p];
+					if (!em.Exists(part)) continue;
+					PartType type = PartVariants.Resolve(PartGameplayUtil.TypeInfo(part)).PartType;
+					if (type != PartType.WoodenFrame && type != PartType.MetalFrame) continue;
+					int partComp = PartGameplayUtil.ConnectedComponent(part);
+					float2 position = em.GetComponentData<LocalTransform>(part).Position.xy;
+					for (int i = 0; i < m_detectedControlLights.Count; i++)
+					{
+						var entry = m_detectedControlLights[i];
+						Source source = entry.Item1;
+						if (source.Component != partComp) continue;
+						float2 delta = position - entry.Item3;
+						float2 down = -source.Direction;
+						float x = math.dot(down, delta), y = down.y * delta.x - down.x * delta.y;
+						if (x >= -2.5f && x < 2.5f && y >= -2.5f && y < 2.5f) { m_hiddenControlFrames.Add(part); break; }
+					}
 				}
 			}
 			m_removedControlFrames.Clear();

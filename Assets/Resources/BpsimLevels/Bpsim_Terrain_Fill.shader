@@ -36,6 +36,7 @@ Shader "Bpsim/Terrain_Fill"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.0
+            #pragma multi_compile_instancing
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 
@@ -52,6 +53,7 @@ Shader "Bpsim/Terrain_Fill"
                 float3 positionOS : POSITION;
                 float2 uv         : TEXCOORD0;
                 float4 color      : COLOR;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct Varyings
@@ -59,11 +61,13 @@ Shader "Bpsim/Terrain_Fill"
                 float4 positionCS : SV_POSITION;
                 float2 uv         : TEXCOORD0;
                 float4 color      : COLOR;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             Varyings vert(Attributes input)
             {
                 Varyings output = (Varyings)0;
+                UNITY_SETUP_INSTANCE_ID(input);
                 output.positionCS = TransformObjectToHClip(input.positionOS.xyz);
                 output.uv         = input.uv * _MainTex_ST.xy + _MainTex_ST.zw;
                 output.color      = input.color;

@@ -329,6 +329,7 @@ namespace Bpsim.Levels
 			Material material = new Material(shader)
 			{
 				name = "BpsimTerrainFill_" + key,
+				enableInstancing = true,
 				hideFlags = HideFlags.DontSave
 			};
 			if (texture != null)
@@ -401,6 +402,7 @@ namespace Bpsim.Levels
 			Material material = new Material(shader)
 			{
 				name = "BpsimLevelSprite_" + key,
+				enableInstancing = true,
 				hideFlags = HideFlags.DontSave
 			};
 			if (texture != null)
@@ -433,6 +435,7 @@ namespace Bpsim.Levels
 			Material material = new Material(shader)
 			{
 				name = "BpsimLevelFill_" + ColorUtility.ToHtmlStringRGBA(color),
+				enableInstancing = true,
 				hideFlags = HideFlags.DontSave
 			};
 			material.SetColor("_Color", color);
